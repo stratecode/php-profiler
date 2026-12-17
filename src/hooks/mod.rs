@@ -12,6 +12,7 @@ mod execute;
 mod observer;
 mod pdo;
 
+use crate::collector::MemSample;
 use crate::ffi::*;
 use crate::profiler::PendingSql;
 use crate::sql::{self, SqlKind};
@@ -43,15 +44,41 @@ fn is_user_code(ty: u8) -> bool {
 }
 
 #[inline]
-fn memory_now() -> i64 {
-    // SAFETY: plain engine query. `Default::default()` is `0`/`false` depending
+pub fn memory_now() -> MemSample {
+    // SAFETY: plain engine queries. `Default::default()` is `0`/`false` depending
     // on whether this PHP version declares the parameter as int or bool.
-    unsafe { zend_memory_usage(Default::default()) as i64 }
+    unsafe {
+        MemSample::new(
+            zend_memory_usage(Default::default()) as i64,
+            zend_memory_peak_usage(Default::default()) as i64,
+        )
+    }
 }
 
-/// Memory usage for use at request shutdown.
-pub fn memory_for_shutdown() -> i64 {
-    memory_now()
+/// `true` for whichever type this PHP version uses for `real_usage` (bool or int).
+trait Truthy {
+    fn truthy() -> Self;
+}
+impl Truthy for bool {
+    fn truthy() -> Self {
+        true
+    }
+}
+impl Truthy for i32 {
+    fn truthy() -> Self {
+        1
+    }
+}
+
+/// Heap size reserved from the OS (`real_usage = true`): (current, peak).
+pub fn memory_real() -> (i64, i64) {
+    // SAFETY: plain engine queries.
+    unsafe {
+        (
+            zend_memory_usage(Truthy::truthy()) as i64,
+            zend_memory_peak_usage(Truthy::truthy()) as i64,
+        )
+    }
 }
 
 /// Called when a PHP function starts executing.

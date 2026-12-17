@@ -2,7 +2,7 @@
 //! state is thread-local so a future ZTS build only needs per-thread RINIT/RSHUTDOWN.
 
 use crate::clock;
-use crate::collector::Collector;
+use crate::collector::{Collector, MemSample};
 use crate::export::{cachegrind, json};
 use crate::sql::{SqlCollector, SqlKind};
 use std::cell::{Cell, RefCell};
@@ -90,7 +90,7 @@ pub struct Written {
 }
 
 /// Stops collecting, closes open frames and writes the profile.
-pub fn end_request(mem_now: i64) -> Result<Option<Written>, String> {
+pub fn end_request(mem_now: MemSample) -> Result<Option<Written>, String> {
     ACTIVE.with(|a| a.set(false));
     let Some(mut req) = REQUEST.with(|r| r.borrow_mut().take()) else {
         return Ok(None);
@@ -181,7 +181,7 @@ mod tests {
         assert!(is_active());
         with_request(|r| {
             let id = r.collector.intern("{main}", "/t/x.php", 0);
-            r.collector.enter(1, id, 0, 0, 0);
+            r.collector.enter(1, id, 0, 0, MemSample::default());
             r.sql.record(SqlEvent {
                 kind: SqlKind::Query,
                 sql: "SELECT ?".into(),
@@ -192,7 +192,9 @@ mod tests {
                 call_line: 2,
             });
         });
-        let w = end_request(0).unwrap().expect("files written");
+        let w = end_request(MemSample::default())
+            .unwrap()
+            .expect("files written");
         assert!(!is_active());
         let body = std::fs::read_to_string(&w.cachegrind).unwrap();
         assert!(body.contains("fn={main}") && body.contains("cmd: /t/x.php"));
@@ -207,9 +209,9 @@ mod tests {
         start_request(settings(&dir));
         with_request(|r| {
             let id = r.collector.intern("{main}", "/t/x.php", 0);
-            r.collector.enter(1, id, 0, 0, 0);
+            r.collector.enter(1, id, 0, 0, MemSample::default());
         });
-        let w = end_request(0).unwrap().unwrap();
+        let w = end_request(MemSample::default()).unwrap().unwrap();
         assert!(w.sql.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -217,6 +219,6 @@ mod tests {
     #[test]
     fn empty_request_writes_nothing() {
         start_request(settings(Path::new("/nonexistent-should-not-be-created/x")));
-        assert_eq!(end_request(0).unwrap(), None);
+        assert_eq!(end_request(MemSample::default()).unwrap(), None);
     }
 }

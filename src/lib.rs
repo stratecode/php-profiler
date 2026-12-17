@@ -11,8 +11,10 @@ pub mod config;
 pub mod export;
 pub mod ffi;
 pub mod hooks;
+pub mod io;
 pub mod profiler;
 pub mod sql;
+pub mod worker;
 
 use std::ffi::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,7 +98,7 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
 #[no_mangle]
 pub extern "C" fn php_profiler_rs_rshutdown(_type: c_int, _module_number: c_int) -> c_int {
     if profiler::is_active() {
-        match profiler::end_request(hooks::memory_for_shutdown()) {
+        match profiler::end_request(hooks::memory_now()) {
             Ok(_) => {}
             Err(e) => eprintln!("php_profiler: {e}"),
         }
