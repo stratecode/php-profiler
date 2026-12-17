@@ -24,27 +24,27 @@ Time in ms, with the ratio to the baseline in parentheses.
 
 **PHP 7.4**
 
-| workload | baseline | php_profiler | + speedscope | Xdebug loaded, off | Xdebug `mode=profile` |
-|---|---|---|---|---|---|
-| calls.php | 65 | 215 (x3.31) | 216 (x3.32) | 67 (x1.03) | 2801 (x43.09) |
-| mixed.php | 100 | 144 (x1.44) | 143 (x1.43) | 97 (x0.97) | 1008 (x10.08) |
-| sql.php | 47 | 58 (x1.23) | 58 (x1.23) | 46 (x0.98) | 70 (x1.49) |
+| workload | baseline | php_profiler | Xdebug loaded, off | Xdebug `mode=profile` |
+|---|---|---|---|---|
+| calls.php | 65 | 215 (x3.31) | 67 (x1.03) | 2801 (x43.09) |
+| mixed.php | 100 | 144 (x1.44) | 97 (x0.97) | 1008 (x10.08) |
+| sql.php | 47 | 58 (x1.23) | 46 (x0.98) | 70 (x1.49) |
 
 **PHP 8.3**
 
-| workload | baseline | php_profiler | + speedscope | Xdebug loaded, off | Xdebug `mode=profile` |
-|---|---|---|---|---|---|
-| calls.php | 73 | 226 (x3.10) | 225 (x3.08) | 71 (x0.97) | 1902 (x26.05) |
-| mixed.php | 92 | 139 (x1.51) | 144 (x1.57) | 95 (x1.03) | 736 (x8.00) |
-| sql.php | 52 | 59 (x1.13) | 61 (x1.17) | 52 (x1.00) | 71 (x1.37) |
+| workload | baseline | php_profiler | Xdebug loaded, off | Xdebug `mode=profile` |
+|---|---|---|---|---|
+| calls.php | 73 | 226 (x3.10) | 71 (x0.97) | 1902 (x26.05) |
+| mixed.php | 92 | 139 (x1.51) | 95 (x1.03) | 736 (x8.00) |
+| sql.php | 52 | 59 (x1.13) | 52 (x1.00) | 71 (x1.37) |
 
 **PHP 8.4**
 
-| workload | baseline | php_profiler | + speedscope | Xdebug loaded, off | Xdebug `mode=profile` |
-|---|---|---|---|---|---|
-| calls.php | 72 | 230 (x3.19) | 233 (x3.24) | 74 (x1.03) | 1881 (x26.12) |
-| mixed.php | 93 | 142 (x1.53) | 141 (x1.52) | 90 (x0.97) | 748 (x8.04) |
-| sql.php | 53 | 61 (x1.15) | 62 (x1.17) | 55 (x1.04) | 72 (x1.36) |
+| workload | baseline | php_profiler | Xdebug loaded, off | Xdebug `mode=profile` |
+|---|---|---|---|---|
+| calls.php | 72 | 230 (x3.19) | 74 (x1.03) | 1881 (x26.12) |
+| mixed.php | 93 | 142 (x1.53) | 90 (x0.97) | 748 (x8.04) |
+| sql.php | 53 | 61 (x1.15) | 55 (x1.04) | 72 (x1.36) |
 
 Reading them:
 
@@ -55,9 +55,8 @@ Reading them:
 - `php_profiler.enable=0` installs no hooks at all (ADR 0004), so a loaded but
   disabled extension is free. The "Xdebug loaded, off" column shows the same is
   true for Xdebug's off mode.
-- The speedscope export is built from data already collected; its cost is within noise.
 - With the default `php_profiler.trigger=always` every request is profiled. In
-  production use `trigger=env` so only requests carrying the secret pay the cost.
+  production use `trigger=env`, `cookie` or `query` so only requests carrying the secret pay the cost.
 
 What was measured is the first version of the optimisation work: caching the
 name and classification of each function per request roughly halved the overhead

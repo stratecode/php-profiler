@@ -14,12 +14,12 @@
  │ Rust core (src/)                                          │
  │   hooks/      version-specific instrumentation            │
  │   collector/  per-request call tree, SQL, memory, I/O     │
- │   export/     cachegrind, speedscope, JSON                │
+ │   export/     cachegrind, JSON                │
  │   ffi/        bindgen bindings (unsafe, internal)         │
  └───────────────────────────────────────────────────────────┘
                       │ files per request
                       ▼
-      QCachegrind / Webgrind / speedscope / future UI
+      QCachegrind / Webgrind / future UI
 ```
 
 ## Source layout
@@ -98,7 +98,6 @@ OPcache, APM agents) because handlers are chained by the engine.
 | `php_profiler.sql_literals` | `redact` | anywhere | `redact`: literals become `?`. `keep`: SQL text kept as written (may contain data) |
 | `php_profiler.sql_repeat_threshold` | `5` | anywhere | Calls from one call site that mark a query as `repeated`. `0` disables the flag |
 | `php_profiler.io` | `1` | anywhere | Capture file/stream I/O |
-| `php_profiler.speedscope` | `0` | anywhere | Also write a speedscope flame-graph file |
 
 The C shim only registers these entries and hands the raw strings to Rust
 (`src/config.rs`), which interprets them. `env` reads the process environment:

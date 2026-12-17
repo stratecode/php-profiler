@@ -6,7 +6,7 @@ function, in the spirit of the Xdebug profiler, but standalone, MIT-licensed
 and designed to be cheap enough to eventually run in production.
 
 > **Status: pre-alpha (0.1.1).** Implemented: call tree with wall time and
-> memory per function (cachegrind, speedscope), PDO SQL capture with
+> memory per function (cachegrind), PDO SQL capture with
 > repeated-query detection, peak memory, GC, file I/O and a worker memory trend,
 > per-request triggers (env, cookie, query) and fiber-aware call stacks. Not yet
 > validated on real FPM or with several threads. See the
@@ -22,8 +22,7 @@ and designed to be cheap enough to eventually run in production.
 - **Memory analysis**: per-function memory deltas and peaks, GC activity, and
   memory that keeps growing across requests in long-lived FPM workers (real leaks).
 - **I/O analysis**: time and bytes spent in file and stream operations.
-- **Standard output formats**: cachegrind (QCachegrind, KCachegrind, Webgrind)
-  and speedscope (flame graphs) so no custom UI is needed to start.
+- **Standard output formats**: cachegrind (QCachegrind, KCachegrind, Webgrind, gprof2dot for graphs) so no custom UI is needed to start.
 - **Plug and play**: no dependency on Xdebug or any other extension;
   prebuilt binaries installable with [PIE](https://github.com/php/pie).
 
@@ -108,7 +107,6 @@ matches. Without `trigger_value` every mode except `always` is inert.
 | `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
 | `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
 | `php_profiler.io` | `1` | Capture file and stream I/O (`io.*.json`) |
-| `php_profiler.speedscope` | `0` | Also write `speedscope.*.json` (open at [speedscope.app](https://www.speedscope.app)) |
 
 ### Memory, GC and worker trend
 
@@ -126,11 +124,10 @@ therefore not shown.
 
 ### Flame graphs
 
-With `php_profiler.speedscope=1` each request also writes
-`speedscope.<script>.<pid>.<seq>.json`; drop it on <https://www.speedscope.app>.
-The stacks are reconstructed from the call graph (time is split between the callers
-of a shared function), so they are exact for single-caller paths and an estimate
-elsewhere; see [ADR 0008](docs/adr/0008-speedscope-and-function-cache.md).
+The cachegrind file already contains the call graph: `gprof2dot -f callgrind` draws it, and
+QCachegrind shows callers and callees. A speedscope export existed during development and was
+removed before the first usable release, because its stacks were an estimate; exact folded stacks are planned (see the
+[roadmap](docs/ROADMAP.md)).
 
 ### Overhead
 

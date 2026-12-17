@@ -1,6 +1,6 @@
 # ADR 0008: speedscope export, per-function cache, pre-generated bindings
 
-- Status: accepted
+- Status: accepted; the speedscope export part was removed again before 0.1.1 (its stacks were an estimate, see ROADMAP). The function cache and pre-generated bindings stay.
 - Date: 2026-12-17
 
 ## Context

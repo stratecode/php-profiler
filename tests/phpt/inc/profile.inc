@@ -59,8 +59,7 @@ function pp_run(string $script, array $ini = [], array $env = [], bool $enable =
     $sql = glob($dir . '/sql.*.json') ?: [];
     $io = glob($dir . '/io.*.json') ?: [];
     $memory = glob($dir . '/memory.*.json') ?: [];
-    $speedscope = glob($dir . '/speedscope.*.json') ?: [];
-    return ['out' => $out, 'code' => $code, 'files' => $files, 'sql' => $sql, 'io' => $io, 'memory' => $memory, 'speedscope' => $speedscope, 'dir' => $dir];
+    return ['out' => $out, 'code' => $code, 'files' => $files, 'sql' => $sql, 'io' => $io, 'memory' => $memory, 'dir' => $dir];
 }
 
 /**

@@ -6,28 +6,29 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-17
+
 ### Added
 - Fibers (PHP 8.1+): each fiber keeps its own call stack. Before, calls made after a `Fiber::resume` were attributed to `Fiber::resume` instead of their real caller.
 - ZTS builds are part of the CI matrix; `bench/build-musl.sh` accepts `BUILDER` and `OUT_NAME` to build against glibc/ZTS images.
 - Triggers `cookie` and `query`: `php_profiler.trigger` accepts a comma-separated list; the secret in `PHP_PROFILER` (cookie or query parameter) is compared in constant time. Request data is read from `SG(request_info)` at RINIT.
 
 ### Fixed
+- Release workflow: create the draft release itself, attach every binary and publish only when all 30 assets are present. `v0.1.0` was published empty by hand and, because the repository enforces immutable releases, it can never receive assets, so `0.1.1` is the first installable version.
 - musl release jobs failed to find the generated bindings when cargo laid out build-script output differently; `bench/build-musl.sh` now searches for them.
 - Re-running the release workflow reuses and empties an existing draft instead of failing on duplicate asset names.
+
+### Removed
+- The speedscope export (`php_profiler.speedscope`): stacks were reconstructed from the call graph, so they were an estimate. Never part of a usable release.
 
 ### Changed
 - README: platform compatibility table with what is verified and what is not.
 - Release workflow uses `php/pie-ext-binary-builder@0.0.4` (Node 24; 0.0.2 ran on the deprecated Node 20).
 
-## [0.1.1] - 2026-12-17
-
-### Fixed
-- Release workflow: create the draft release itself, attach every binary and publish only when all 30 assets are present. `v0.1.0` was published empty by hand and, because the repository enforces immutable releases, it can never receive assets, so `0.1.1` is the first installable version.
-
 ## [0.1.0] - 2026-12-17
 
 ### Added
-- Phase 4: speedscope export (`php_profiler.speedscope`), per-function cache that roughly halves call overhead, benchmark scripts and results for the Alpine images, overhead guard in CI.
+- Phase 4: per-function cache that roughly halves call overhead, benchmark scripts and results for the Alpine images, overhead guard in CI.
 - `build.rs` accepts pre-generated bindings (`PHP_PROFILER_BINDINGS`, `PHP_PROFILER_VERNUM`) for builds without libclang.
 - Phase 3: per-function peak memory, `compile: PATH` frames for includes, GC runs/collected/time, file and stream I/O (`io.*.json`), request memory report with worker RSS trend (`memory.*.json`).
 - INI: `php_profiler.io`.
