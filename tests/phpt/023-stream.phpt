@@ -9,11 +9,6 @@ if (!function_exists('proc_open')) die('skip needs proc_open');
 <?php
 require __DIR__ . '/inc/profile.inc';
 
-function lines(string $text): array
-{
-    return array_map(fn($l) => json_decode($l, true), array_values(array_filter(explode("\n", $text))));
-}
-
 function check(array $msgs, array $cg, string $label): void
 {
     $stacks = array_values(array_filter($msgs, fn($m) => $m['type'] === 'stacks'));
@@ -38,7 +33,7 @@ function check(array $msgs, array $cg, string $label): void
 $r = pp_run(__DIR__ . '/fixtures/basic.php', ['php_profiler.stream' => 'file']);
 $f = glob($r['dir'] . '/stacks.*.ndjson');
 echo "file lines: ", count($f), "\n";
-check(lines(file_get_contents($f[0])), pp_parse($r['files'][0]), 'file');
+check(pp_json_lines(file_get_contents($f[0])), pp_parse($r['files'][0]), 'file');
 pp_rmdir($r['dir']);
 
 // TCP target: the parent is the collector.
@@ -47,7 +42,7 @@ $port = (int) substr(strrchr(stream_socket_get_name($srv, false), ':'), 1);
 $r = pp_run(__DIR__ . '/fixtures/basic.php', ['php_profiler.stream' => "tcp://127.0.0.1:$port"]);
 $c = stream_socket_accept($srv, 2);
 $data = stream_get_contents($c);
-check(lines($data), pp_parse($r['files'][0]), 'tcp');
+check(pp_json_lines($data), pp_parse($r['files'][0]), 'tcp');
 pp_rmdir($r['dir']);
 
 // Env alias PHP_PROFILER_UDP and a dead TCP port must not break the request.

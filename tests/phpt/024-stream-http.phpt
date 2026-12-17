@@ -43,13 +43,16 @@ proc_close($srv);
 $raw = '';
 foreach (glob($dir . '/stacks.*.ndjson') as $f) $raw .= file_get_contents($f);
 $reqs = [];
-foreach (explode("\n", trim($raw)) as $l) {
-    $m = json_decode($l, true);
+foreach (pp_json_lines($raw) as $m) {
     if ($m['type'] === 'request') $reqs[$m['http']['path']] = $m['http'];
 }
 ksort($reqs);
 foreach ($reqs as $path => $h) {
-    echo $path, ' ', json_encode($h, JSON_UNESCAPED_SLASHES), "\n";
+    $hdr = [];
+    foreach ($h['headers'] ?? [] as $k => $v) $hdr[] = "$k=$v";
+    echo $path, ' ', $h['method'], ' ', $h['status'], ' route=', $h['route'] ?? 'null',
+        ' len=', $h['content_length'] ?? '-', ' host=', $h['host'],
+        ' keys=', implode(',', $h['query_keys'] ?? ['none']), ' headers=', implode(',', $hdr), "\n";
 }
 foreach (['SECRET', 's3cret', 'abc', 'Bearer'] as $needle) {
     echo "leak $needle: ", var_export(strpos($raw, $needle) !== false, true), "\n";
@@ -57,8 +60,8 @@ foreach (['SECRET', 's3cret', 'abc', 'Bearer'] as $needle) {
 pp_rmdir($dir);
 ?>
 --EXPECTF--
-/orders/42 {"method":"POST","path":"/orders/42","status":500,"route":"/orders/{id}","content_length":3,"host":"127.0.0.1:%d","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}}
-/plain {"method":"GET","path":"/plain","status":200,"route":null,"host":"127.0.0.1:%d","query_keys":[]}
+/orders/42 POST 500 route=/orders/{id} len=3 host=127.0.0.1:%d keys=token,page headers=x-request-id=r-1
+/plain GET 200 route=null len=- host=127.0.0.1:%d keys= headers=
 leak SECRET: false
 leak s3cret: false
 leak abc: false
