@@ -30,7 +30,6 @@ PHP_INI_BEGIN()
     PHP_INI_ENTRY("php_profiler.sql_literals", "redact", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.sql_repeat_threshold", "5", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.io", "1", PHP_INI_ALL, NULL)
-    PHP_INI_ENTRY("php_profiler.speedscope", "0", PHP_INI_ALL, NULL)
 PHP_INI_END()
 
 static PHP_MINIT_FUNCTION(php_profiler)
@@ -59,7 +58,6 @@ static PHP_RINIT_FUNCTION(php_profiler)
                                  INI_STR("php_profiler.sql_literals"),
                                  INI_STR("php_profiler.sql_repeat_threshold"),
                                  INI_STR("php_profiler.io"),
-                                 INI_STR("php_profiler.speedscope"),
                                  SG(request_info).cookie_data,
                                  SG(request_info).query_string) == 0
         ? SUCCESS : FAILURE;

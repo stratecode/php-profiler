@@ -74,7 +74,7 @@ Goal: trustworthy, installable releases.
   `stratecode/php` images ([BENCHMARKS](BENCHMARKS.md)); overhead guard in CI.
   Still open: a real framework app, SPX/Blackfire comparison
 - [x] Per-function name cache (overhead of call-heavy code roughly halved)
-- [x] speedscope exporter (flame graphs), opt-in with `php_profiler.speedscope=1` (ADR 0008)
+- [x] ~~speedscope exporter~~ removed before the first usable release (0.1.1): its stacks were reconstructed from the call graph (an estimate). Exact folded stacks (call-path trie) are the replacement, see "Later"
 - [x] Build for Alpine/musl (`bench/build-musl.sh`, bindings can be pre-generated)
 - [ ] Release pipeline (glibc and musl on x86_64/arm64, macOS arm64 are wired; ZTS, Intel macOS and the first real tag are open): prebuilt binaries for the full matrix
   (PHP x NTS/ZTS x x86_64/arm64 x glibc/musl x Linux/macOS) attached to GitHub
@@ -85,6 +85,7 @@ works on a clean container without Rust installed.
 
 ## Later (not scheduled)
 
+- Exact folded stacks (call-path trie) for flame graphs; a proof of concept sending them over UDP to Vector and Pyroscope worked end to end (not merged)
 - ZTS: builds and profiles correctly on a single-threaded CLI (checked on `php:8.3-zts`, in the CI matrix); still untested with several request threads at once (FrankenPHP, Apache worker, `parallel`) and not in the release matrix yet
 - Fibers: one shadow stack per fiber (PHP 8.1+, phpt 022); Swoole/ReactPHP/AMPHP event loops are untested
 - FPM pool-level views (per-worker aggregation)

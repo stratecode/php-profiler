@@ -49,7 +49,6 @@ tests/**/*.mem
 # Profiler output
 *.cachegrind
 cachegrind.out.*
-*.speedscope.json
 
 # Editors / OS
 .idea/

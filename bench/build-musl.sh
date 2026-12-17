@@ -24,7 +24,11 @@ VERNUM=$(sh "$W/php-config" --vernum)
 
 # 2. Bindings (host libclang), then source copy + vendored crates for the offline container build.
 PHP_CONFIG="$W/php-config" CARGO_TARGET_DIR="$W/target-host" cargo build --release --lib --manifest-path "$ROOT/Cargo.toml"
-cp "$(ls "$W"/target-host/release/build/php_profiler-*/out/zend_bindings.rs | head -1)" "$W/bindings.rs"
+# The location of build-script output differs between cargo versions (build/pkg-hash/out
+# before 1.91, build/pkg/hash/out after), so search for it.
+BINDINGS=$(find "$W/target-host" -name zend_bindings.rs -path '*php_profiler*' -print0 | xargs -0 ls -t | head -1)
+test -n "$BINDINGS" || { echo "zend_bindings.rs not found under $W/target-host" >&2; exit 1; }
+cp "$BINDINGS" "$W/bindings.rs"
 mkdir -p "$W/src"
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard | xargs -0 -I{} cp --parents {} "$W/src/")
 rm -f "$W/src/rust-toolchain.toml"

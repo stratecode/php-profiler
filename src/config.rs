@@ -137,7 +137,6 @@ pub fn parse_settings(
     sql_literals: Option<&str>,
     repeat_threshold: Option<&str>,
     io: Option<&str>,
-    speedscope: Option<&str>,
 ) -> Settings {
     let d = Settings::default();
     Settings {
@@ -156,7 +155,6 @@ pub fn parse_settings(
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(d.repeat_threshold),
         io_enabled: io.map_or(d.io_enabled, |v| parse_bool(Some(v))),
-        speedscope: speedscope.map_or(d.speedscope, |v| parse_bool(Some(v))),
     }
 }
 
@@ -236,13 +234,13 @@ mod tests {
 
     #[test]
     fn settings_defaults_are_safe() {
-        let s = parse_settings(None, None, None, None, None, None);
+        let s = parse_settings(None, None, None, None, None);
         assert_eq!(s, Settings::default());
         assert!(!s.keep_literals && s.sql_enabled);
         // Anything other than an explicit "keep" redacts.
-        assert!(!parse_settings(None, None, Some("full"), None, None, None).keep_literals);
-        assert!(!parse_settings(None, None, Some(""), None, None, None).keep_literals);
-        assert!(parse_settings(None, None, Some(" KEEP "), None, None, None).keep_literals);
+        assert!(!parse_settings(None, None, Some("full"), None, None).keep_literals);
+        assert!(!parse_settings(None, None, Some(""), None, None).keep_literals);
+        assert!(parse_settings(None, None, Some(" KEEP "), None, None).keep_literals);
     }
 
     #[test]
@@ -253,19 +251,17 @@ mod tests {
             None,
             Some("12"),
             Some("off"),
-            Some("on"),
         );
         assert_eq!(s.output_dir, "/var/prof");
         assert!(!s.sql_enabled);
         assert_eq!(s.repeat_threshold, 12);
         assert!(!s.io_enabled);
-        assert!(s.speedscope);
         assert_eq!(
-            parse_settings(Some(""), None, None, Some("abc"), None, None).repeat_threshold,
+            parse_settings(Some(""), None, None, Some("abc"), None).repeat_threshold,
             5
         );
         assert_eq!(
-            parse_settings(Some(""), None, None, None, None, None).output_dir,
+            parse_settings(Some(""), None, None, None, None).output_dir,
             "/tmp"
         );
     }

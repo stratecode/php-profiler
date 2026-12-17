@@ -20,14 +20,13 @@ bench() { # image workload ini...
 }
 
 PP="-d extension=/ext/php_profiler.so -d php_profiler.enable=1 -d php_profiler.output_dir=/tmp"
-PPS="$PP -d php_profiler.speedscope=1"
-printf '| workload | baseline ms | php_profiler | + speedscope | Xdebug loaded, off | Xdebug profile |\n|---|---|---|---|---|---|\n'
+printf '| workload | baseline ms | php_profiler loaded, enable=0 | php_profiler | Xdebug loaded, off | Xdebug profile |\n|---|---|---|---|---|---|\n'
 for wl in calls.php mixed.php sql.php; do
   base=$(bench "stratecode/php:$VER" "$wl")
+  poff=$(bench "stratecode/php:$VER" "$wl" -d extension=/ext/php_profiler.so -d php_profiler.enable=0)
   pp=$(bench "stratecode/php:$VER" "$wl" $PP)
-  pps=$(bench "stratecode/php:$VER" "$wl" $PPS)
   xoff=$(bench "stratecode/php:$VER-xdebug" "$wl" -d xdebug.mode=off)
   xprof=$(bench "stratecode/php:$VER-xdebug" "$wl" -d xdebug.mode=profile -d xdebug.start_with_request=yes -d xdebug.output_dir=/tmp)
   r() { awk -v a="$1" -v b="$base" 'BEGIN{printf "%d (x%.2f)", a, a/b}'; }
-  printf '| %s | %s | %s | %s | %s | %s |\n' "$wl" "$base" "$(r "$pp")" "$(r "$pps")" "$(r "$xoff")" "$(r "$xprof")"
+  printf '| %s | %s | %s | %s | %s | %s |\n' "$wl" "$base" "$(r "$poff")" "$(r "$pp")" "$(r "$xoff")" "$(r "$xprof")"
 done

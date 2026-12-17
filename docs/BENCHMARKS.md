@@ -2,7 +2,7 @@
 
 Measured on the `stratecode/php` images (Alpine, musl, NTS, CLI), comparing the
 plain image, php_profiler, and Xdebug in the matching `-xdebug` image. Numbers
-are the **median wall time of the whole PHP process** over 9 runs (startup and
+are the **median wall time of the whole PHP process** over 7 runs (startup and
 the profile write at shutdown included), so short scripts understate the cost
 per call: about 25 to 30 ms of every figure is fixed PHP startup.
 
@@ -18,46 +18,47 @@ Workloads (`bench/workloads/`):
 | `mixed.php` | Application-like: sorting with callbacks, `preg_replace`, `array_map`, file I/O on 20k rows |
 | `sql.php` | PDO + SQLite: 5k prepared inserts and 3k queries |
 
-## Results (php_profiler 0.1.0-dev, 2026-12-17)
+## Results (php_profiler 0.1.1, 2026-12-18)
 
-Time in ms, with the ratio to the baseline in parentheses.
+Time in ms, with the ratio to the baseline in parentheses. "loaded, enable=0" is the
+extension installed but switched off (no hooks): the cost of having it in `php.ini`
+without profiling.
 
 **PHP 7.4**
 
-| workload | baseline | php_profiler | + speedscope | Xdebug loaded, off | Xdebug `mode=profile` |
+| workload | baseline ms | php_profiler loaded, enable=0 | php_profiler | Xdebug loaded, off | Xdebug profile |
 |---|---|---|---|---|---|
-| calls.php | 65 | 215 (x3.31) | 216 (x3.32) | 67 (x1.03) | 2801 (x43.09) |
-| mixed.php | 100 | 144 (x1.44) | 143 (x1.43) | 97 (x0.97) | 1008 (x10.08) |
-| sql.php | 47 | 58 (x1.23) | 58 (x1.23) | 46 (x0.98) | 70 (x1.49) |
+| calls.php | 88 | 89 (x1.01) | 287 (x3.26) | 88 (x1.00) | 4088 (x46.45) |
+| mixed.php | 123 | 123 (x1.00) | 180 (x1.46) | 123 (x1.00) | 1414 (x11.50) |
+| sql.php | 60 | 62 (x1.03) | 79 (x1.32) | 62 (x1.03) | 95 (x1.58) |
 
 **PHP 8.3**
 
-| workload | baseline | php_profiler | + speedscope | Xdebug loaded, off | Xdebug `mode=profile` |
+| workload | baseline ms | php_profiler loaded, enable=0 | php_profiler | Xdebug loaded, off | Xdebug profile |
 |---|---|---|---|---|---|
-| calls.php | 73 | 226 (x3.10) | 225 (x3.08) | 71 (x0.97) | 1902 (x26.05) |
-| mixed.php | 92 | 139 (x1.51) | 144 (x1.57) | 95 (x1.03) | 736 (x8.00) |
-| sql.php | 52 | 59 (x1.13) | 61 (x1.17) | 52 (x1.00) | 71 (x1.37) |
+| calls.php | 92 | 95 (x1.03) | 307 (x3.34) | 93 (x1.01) | 2734 (x29.72) |
+| mixed.php | 114 | 111 (x0.97) | 171 (x1.50) | 111 (x0.97) | 1032 (x9.05) |
+| sql.php | 65 | 65 (x1.00) | 77 (x1.18) | 65 (x1.00) | 91 (x1.40) |
 
 **PHP 8.4**
 
-| workload | baseline | php_profiler | + speedscope | Xdebug loaded, off | Xdebug `mode=profile` |
+| workload | baseline ms | php_profiler loaded, enable=0 | php_profiler | Xdebug loaded, off | Xdebug profile |
 |---|---|---|---|---|---|
-| calls.php | 72 | 230 (x3.19) | 233 (x3.24) | 74 (x1.03) | 1881 (x26.12) |
-| mixed.php | 93 | 142 (x1.53) | 141 (x1.52) | 90 (x0.97) | 748 (x8.04) |
-| sql.php | 53 | 61 (x1.15) | 62 (x1.17) | 55 (x1.04) | 72 (x1.36) |
+| calls.php | 95 | 95 (x1.00) | 304 (x3.20) | 95 (x1.00) | 2788 (x29.35) |
+| mixed.php | 117 | 113 (x0.97) | 180 (x1.54) | 117 (x1.00) | 1049 (x8.97) |
+| sql.php | 69 | 71 (x1.03) | 82 (x1.19) | 69 (x1.00) | 98 (x1.42) |
 
 Reading them:
 
-- Per user/internal call php_profiler adds roughly 95 ns (about 155 ms over 1.6M
-  calls on `calls.php`). Xdebug's profiler is 8 to 13 times slower than ours on
-  the same code (up to 43 times on 7.4).
-- Code that does real work between calls (`mixed.php`, `sql.php`) pays 13 to 57%.
+- Per user/internal call php_profiler adds roughly 130 ns on this run (about 210 ms over
+  1.6M calls on `calls.php`; the earlier run on a quieter machine measured 95 ns). Xdebug's
+  profiler is 6 to 9 times slower than ours on call-heavy and mixed code in these runs (up to 14 times on 7.4); on SQL-bound code both are close.
+- Code that does real work between calls (`mixed.php`, `sql.php`) pays 18 to 54%.
 - `php_profiler.enable=0` installs no hooks at all (ADR 0004), so a loaded but
-  disabled extension is free. The "Xdebug loaded, off" column shows the same is
-  true for Xdebug's off mode.
-- The speedscope export is built from data already collected; its cost is within noise.
+  disabled extension is free: within noise of the baseline (x0.97 to x1.03), the same as
+  Xdebug's off mode.
 - With the default `php_profiler.trigger=always` every request is profiled. In
-  production use `trigger=env` so only requests carrying the secret pay the cost.
+  production use `trigger=env`, `cookie` or `query` so only requests carrying the secret pay the cost.
 
 What was measured is the first version of the optimisation work: caching the
 name and classification of each function per request roughly halved the overhead

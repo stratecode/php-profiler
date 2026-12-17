@@ -6,8 +6,11 @@ function, in the spirit of the Xdebug profiler, but standalone, MIT-licensed
 and designed to be cheap enough to eventually run in production.
 
 > **Status: pre-alpha (0.1.1).** Implemented: call tree with wall time and
-> memory per function (cachegrind), and PDO SQL capture with repeated-query
-> detection. Memory analysis and I/O come next. See the [roadmap](docs/ROADMAP.md).
+> memory per function (cachegrind), PDO SQL capture with
+> repeated-query detection, peak memory, GC, file I/O and a worker memory trend,
+> per-request triggers (env, cookie, query) and fiber-aware call stacks. Not yet
+> validated on real FPM or with several threads. See the
+> [roadmap](docs/ROADMAP.md) and the compatibility notes below.
 
 ## Goals
 
@@ -19,23 +22,31 @@ and designed to be cheap enough to eventually run in production.
 - **Memory analysis**: per-function memory deltas and peaks, GC activity, and
   memory that keeps growing across requests in long-lived FPM workers (real leaks).
 - **I/O analysis**: time and bytes spent in file and stream operations.
-- **Standard output formats**: cachegrind (QCachegrind, KCachegrind, Webgrind)
-  and speedscope (flame graphs) so no custom UI is needed to start.
+- **Standard output formats**: cachegrind (QCachegrind, KCachegrind, Webgrind, gprof2dot for graphs) so no custom UI is needed to start.
 - **Plug and play**: no dependency on Xdebug or any other extension;
   prebuilt binaries installable with [PIE](https://github.com/php/pie).
 
 ## Supported platforms
 
-| | Supported |
+| | Status |
 |---|---|
-| PHP | 7.4, 8.0, 8.1, 8.2, 8.3, 8.4 |
-| SAPIs | CLI, FPM |
-| Thread safety | NTS (ZTS planned) |
-| OS | Linux (glibc, musl), macOS. Windows not planned. |
+| PHP | 7.4, 8.0, 8.1, 8.2, 8.3, 8.4 (CI builds and runs the test suite on all of them) |
+| Thread safety | **NTS**: all versions, tested in CI. **ZTS**: builds and profiles on a single-threaded CLI (checked on 8.3, CI matrix covers every version); not tested with several request threads at once (FrankenPHP, Apache worker, `parallel`); no prebuilt ZTS binaries yet |
+| SAPIs | **CLI** and the built-in server (`php -S`): tested. **FPM**: expected to work (same engine hooks), not yet tested on a real FPM pool |
+| Fibers (PHP 8.1+) | Each fiber has its own call stack. Event loops built on fibers (ReactPHP, AMPHP, Revolt) and Swoole are untested |
+| Linux glibc | x86_64 and arm64 prebuilt binaries, built on Ubuntu 22.04 (glibc 2.35). Verified to load on Debian 12 (x86_64); older distributions should build from source |
+| Linux musl (Alpine) | x86_64 and arm64 prebuilt binaries. Verified on Alpine images `stratecode/php` (7.4, 8.3, 8.4) and `php:8.3-cli-alpine` (x86_64) |
+| macOS | arm64 prebuilt binaries are built in CI; not load-tested. Intel macOS: build from source |
+| Windows | Not planned |
+| Hooks | PHP 8.0+: Zend Observer API (internal functions are observed from 8.2; on 8.0 and 8.1 `zend_execute_internal` is wrapped). PHP 7.4: `zend_execute_ex` / `zend_execute_internal` |
+| Triggers | `always`, `env`, `cookie`, `query` (see [Usage](#usage)) |
+
+Prebuilt binaries are attached to each GitHub release and installed by PIE;
+without a matching binary PIE builds from source.
 
 ## Installation
 
-### With PIE (once released)
+### With PIE (from version 0.1.1)
 
 ```bash
 pie install stratecode/php-profiler
@@ -96,7 +107,6 @@ matches. Without `trigger_value` every mode except `always` is inert.
 | `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
 | `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
 | `php_profiler.io` | `1` | Capture file and stream I/O (`io.*.json`) |
-| `php_profiler.speedscope` | `0` | Also write `speedscope.*.json` (open at [speedscope.app](https://www.speedscope.app)) |
 
 ### Memory, GC and worker trend
 
@@ -114,16 +124,16 @@ therefore not shown.
 
 ### Flame graphs
 
-With `php_profiler.speedscope=1` each request also writes
-`speedscope.<script>.<pid>.<seq>.json`; drop it on <https://www.speedscope.app>.
-The stacks are reconstructed from the call graph (time is split between the callers
-of a shared function), so they are exact for single-caller paths and an estimate
-elsewhere; see [ADR 0008](docs/adr/0008-speedscope-and-function-cache.md).
+The cachegrind file already contains the call graph: `gprof2dot -f callgrind` draws it, and
+QCachegrind shows callers and callees. A speedscope export existed during development and was
+removed before the first usable release, because its stacks were an estimate; exact folded stacks are planned (see the
+[roadmap](docs/ROADMAP.md)).
 
 ### Overhead
 
-About 95 ns per call; 1.1 to 1.6x on typical code, about 3.2x on code made only of
-tiny calls, against 8 to 43x for Xdebug's profiler. Details and how to reproduce on
+About 95 to 130 ns per call (depends on the machine); 1.2 to 1.5x on typical code, about 3.3x
+on code made only of tiny calls, against 9 to 46x for Xdebug's profiler. Installed but
+disabled (`php_profiler.enable=0`) it costs nothing measurable (within 3% of plain PHP, like Xdebug's off mode). Details and how to reproduce on
 the `stratecode/php` images: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### File and stream I/O

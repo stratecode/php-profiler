@@ -55,17 +55,27 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Create draft release (idempotent)
+      - name: Create the draft release, or reset an existing draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check-version.outputs.tag }}
         run: |
-          if gh api "repos/${{ github.repository }}/releases" --paginate \
-               --jq ".[] | select(.tag_name==\"$TAG\") | .id" | grep -q .; then
-            echo "Release for $TAG already exists"
+          repo="${{ github.repository }}"
+          row=$(gh api "repos/$repo/releases" --paginate \
+                  --jq ".[] | select(.tag_name==\"$TAG\") | \"\(.id) \(.draft)\"" | head -1)
+          if [ -z "$row" ]; then
+            gh api --method POST "repos/$repo/releases" \
+              -f tag_name="$TAG" -f target_commitish="${{ github.sha }}" -f name="${TAG#v}" \
+              -F draft=true -F generate_release_notes=true
           else
-            gh api --method POST "repos/${{ github.repository }}/releases" \
-              -f tag_name="$TAG" -f target_commitish="${{ github.sha }}" -f name="${TAG#v}" -F draft=true -F generate_release_notes=true
+            id=${row%% *}; draft=${row##* }
+            test "$draft" = "true" || { echo "Release $TAG is already published"; exit 1; }
+            # A previous run left a draft: every asset is rebuilt, so start from an empty one
+            # (uploading an existing asset name fails).
+            for a in $(gh api "repos/$repo/releases/$id/assets" --paginate --jq '.[].id'); do
+              gh api --method DELETE "repos/$repo/releases/assets/$a"
+            done
+            echo "Reusing draft $id"
           fi
 
   binaries:

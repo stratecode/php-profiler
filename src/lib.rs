@@ -77,7 +77,6 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     sql_literals: *const c_char,
     sql_repeat_threshold: *const c_char,
     io: *const c_char,
-    speedscope: *const c_char,
     cookie: *const c_char,
     query: *const c_char,
 ) -> c_int {
@@ -101,7 +100,6 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
                 config::cstr(sql_literals).as_deref(),
                 config::cstr(sql_repeat_threshold).as_deref(),
                 config::cstr(io).as_deref(),
-                config::cstr(speedscope).as_deref(),
             );
             profiler::start_request(settings, hooks::snapshot());
         }
