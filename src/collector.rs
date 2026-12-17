@@ -86,6 +86,12 @@ struct Frame {
     child: Cost,
 }
 
+struct Parked {
+    stack: Vec<Frame>,
+    since_ns: u64,
+    resumer: usize,
+}
+
 #[derive(Default)]
 pub struct Collector {
     funcs: Vec<FuncInfo>,
@@ -93,6 +99,13 @@ pub struct Collector {
     stats: Vec<FuncStats>,
     edges: BTreeMap<(FuncId, FuncId, u32), Edge>,
     stack: Vec<Frame>,
+    /// Call stacks of fibers that are not running right now, keyed by context.
+    parked: HashMap<usize, Parked>,
+    /// Context that owns `stack` (0 until the first switch).
+    cur: usize,
+    /// Context that resumed `cur`; it gets the run time back when `cur` yields.
+    cur_resumer: usize,
+    cur_run_start_ns: u64,
     /// Number of `leave` events that did not match any open frame.
     pub unmatched_leaves: u64,
 }
@@ -168,6 +181,59 @@ impl Collector {
         while self.stack.len() > pos {
             self.pop(now_ns, mem);
         }
+    }
+
+    /// A fiber switch (PHP 8.1+): `from` stops running and `to` continues.
+    ///
+    /// Every context keeps its own shadow stack, otherwise frames of different
+    /// fibers interleave and calls made after a resume are attributed to the
+    /// wrong caller. Time a fiber spent suspended is removed from its open
+    /// frames, and the time it ran is charged as child time of the frame that
+    /// resumed it (`Fiber::start`/`resume`), so nothing is counted twice.
+    pub fn switch_fiber(&mut self, from: usize, to: usize, now_ns: u64) {
+        if self.cur == 0 {
+            self.cur = from;
+        }
+        let ran = now_ns.saturating_sub(self.cur_run_start_ns);
+        let returning = self.cur_resumer == to;
+        let stack = std::mem::take(&mut self.stack);
+        if !stack.is_empty() {
+            self.parked.insert(
+                from,
+                Parked {
+                    stack,
+                    since_ns: now_ns,
+                    resumer: self.cur_resumer,
+                },
+            );
+        }
+        let resumer = match self.parked.remove(&to) {
+            Some(p) => {
+                self.stack = p.stack;
+                if !returning {
+                    // A suspended fiber continues: its open frames did not run meanwhile.
+                    // (A resumer that gets control back keeps its frames' wall time: the
+                    // fiber's run time is charged to its top frame below instead.)
+                    let paused = now_ns.saturating_sub(p.since_ns);
+                    for f in &mut self.stack {
+                        f.start_ns = f.start_ns.saturating_add(paused);
+                    }
+                }
+                p.resumer
+            }
+            None => 0,
+        };
+        if returning {
+            if let Some(top) = self.stack.last_mut() {
+                top.child.time_ns += ran;
+            }
+            self.cur_resumer = resumer;
+        } else {
+            // `to` was started or resumed by `from`.
+            self.cur_resumer = from;
+        }
+        self.cur = to;
+        self.cur_run_start_ns = now_ns;
     }
 
     /// Closes every open frame (end of request, `exit()`, fatal error).
@@ -270,6 +336,47 @@ mod tests {
         // Sum of exclusive times == total wall time.
         let total: u64 = c.functions().map(|(_, _, s)| s.exclusive.time_ns).sum();
         assert_eq!(total, 100);
+    }
+
+    #[test]
+    fn fiber_switches_keep_separate_stacks_and_exclude_suspended_time() {
+        let mut c = c();
+        let (main, start, task, suspend, resume) = (
+            c.intern("{main}", "a.php", 0),
+            c.intern("Fiber::start", "", 0),
+            c.intern("task", "a.php", 2),
+            c.intern("Fiber::suspend", "", 0),
+            c.intern("Fiber::resume", "", 0),
+        );
+        let (ctx_main, ctx_a) = (0x10, 0x20);
+        c.enter(1, main, 0, 0, m(0));
+        c.enter(2, start, 3, 5, m(0));
+        c.switch_fiber(ctx_main, ctx_a, 10); // main -> fiber A
+        c.enter(3, task, 0, 10, m(0));
+        c.enter(4, suspend, 4, 20, m(0));
+        c.switch_fiber(ctx_a, ctx_main, 30); // A suspends
+        c.leave(2, 40, m(0)); // Fiber::start returns in main
+        c.enter(5, resume, 6, 50, m(0));
+        c.switch_fiber(ctx_main, ctx_a, 60); // main -> fiber A
+        c.leave(4, 70, m(0)); // suspend returns inside A
+        c.leave(3, 80, m(0)); // task ends: it is still a child of nothing in main
+        c.switch_fiber(ctx_a, ctx_main, 85); // A finishes
+        c.leave(5, 90, m(0));
+        c.leave(1, 100, m(0));
+
+        assert_eq!(c.unmatched_leaves, 0);
+        // task ran 10..30 and 60..80; suspend 20..30 and 60..70.
+        assert_eq!(c.stats(suspend).exclusive.time_ns, 20);
+        assert_eq!(c.stats(task).exclusive.time_ns, 20);
+        // Fiber::start: 5..40 minus the 20ns the fiber ran; resume: 50..90 minus 25.
+        assert_eq!(c.stats(start).exclusive.time_ns, 15);
+        assert_eq!(c.stats(resume).exclusive.time_ns, 15);
+        assert_eq!(c.stats(main).exclusive.time_ns, 25);
+        // suspend stays a child of task even though it ended after a resume.
+        assert!(c
+            .edges()
+            .any(|(a, b, _, e)| a == task && b == suspend && e.calls == 1));
+        assert!(!c.edges().any(|(a, b, _, _)| a == resume && b == suspend));
     }
 
     #[test]

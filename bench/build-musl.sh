@@ -9,8 +9,10 @@
 set -eu
 VER="${1:?usage: build-musl.sh PHP_VERSION (e.g. 8.3)}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-W="$ROOT/bench/.build/$VER"
+W="$ROOT/bench/.build/${OUT_NAME:-$VER}"
 IMAGE="${PHP_IMAGE:-stratecode/php:$VER}"
+BUILDER="${BUILDER:-rust:alpine}"   # e.g. rust:1-bookworm for glibc images
+OUT_NAME="${OUT_NAME:-$VER}"
 rm -rf "$W"; mkdir -p "$W/out"
 
 # 1. Headers and php-config from the image the extension must load into.
@@ -32,11 +34,11 @@ printf '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirect
 
 # 3. Compile in Alpine.
 docker run -v "$W/src:/src" -v "$W/vendor:/vendor:ro" -v "$W/include:/inc:ro" -v "$W/bindings.rs:/bindings.rs:ro" \
-  -v "$W/out:/out" -e PHP_PROFILER_BINDINGS=/bindings.rs -e PHP_PROFILER_VERNUM="$VERNUM" -w /src --entrypoint sh rust:alpine -c '
+  -v "$W/out:/out" -e PHP_PROFILER_BINDINGS=/bindings.rs -e PHP_PROFILER_VERNUM="$VERNUM" -w /src --entrypoint sh "$BUILDER" -c '
 set -e
 cargo build --release --lib --offline
 INC="-I/inc -I/inc/main -I/inc/TSRM -I/inc/Zend -I/inc/ext"
-gcc -fPIC -O2 -DCOMPILE_DL_PHP_PROFILER=1 $INC -Iext -c ext/php_profiler.c -o /out/php_profiler.o
+gcc -fPIC -O2 -DCOMPILE_DL_PHP_PROFILER=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 $INC -Iext -c ext/php_profiler.c -o /out/php_profiler.o
 gcc -shared -o /out/php_profiler.so /out/php_profiler.o target/release/libphp_profiler.a'
 cp "$W/out/php_profiler.so" "$W/php_profiler.so"
-echo "built $W/php_profiler.so (PHP $VERNUM, musl)"
+echo "built $W/php_profiler.so (PHP $VERNUM, builder $BUILDER)"

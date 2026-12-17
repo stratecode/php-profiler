@@ -85,8 +85,8 @@ works on a clean container without Rust installed.
 
 ## Later (not scheduled)
 
-- ZTS support
-- Fibers / coroutines (Swoole, ReactPHP, AMPHP) aware call trees
+- ZTS: builds and profiles correctly on a single-threaded CLI (checked on `php:8.3-zts`, in the CI matrix); still untested with several request threads at once (FrankenPHP, Apache worker, `parallel`) and not in the release matrix yet
+- Fibers: one shadow stack per fiber (PHP 8.1+, phpt 022); Swoole/ReactPHP/AMPHP event loops are untested
 - FPM pool-level views (per-worker aggregation)
 - Sampling mode for low-overhead production profiling
 - mysqli and other database drivers

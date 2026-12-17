@@ -7,6 +7,8 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- Fibers (PHP 8.1+): each fiber keeps its own call stack. Before, calls made after a `Fiber::resume` were attributed to `Fiber::resume` instead of their real caller.
+- ZTS builds are part of the CI matrix; `bench/build-musl.sh` accepts `BUILDER` and `OUT_NAME` to build against glibc/ZTS images.
 - Triggers `cookie` and `query`: `php_profiler.trigger` accepts a comma-separated list; the secret in `PHP_PROFILER` (cookie or query parameter) is compared in constant time. Request data is read from `SG(request_info)` at RINIT.
 
 ### Changed

@@ -99,6 +99,11 @@ fn main() {
             .allowlist_function("zend_observer_fcall_register")
             .allowlist_type("zend_observer_fcall_.*");
     }
+    if vernum >= 80100 {
+        builder = builder
+            .allowlist_function("zend_observer_fiber_switch_register")
+            .allowlist_type("zend_observer_fiber_switch_handler|zend_fiber_context");
+    }
     let bindings = builder
         .generate()
         .expect("bindgen failed to generate Zend bindings");
