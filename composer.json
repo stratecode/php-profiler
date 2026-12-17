@@ -1,0 +1,30 @@
+{
+    "name": "stratecode/php-profiler",
+    "type": "php-ext",
+    "description": "PHP profiling extension written in Rust: call tree, wall time, memory, SQL (PDO) and I/O.",
+    "keywords": ["profiler", "profiling", "performance", "memory", "pdo", "rust", "extension"],
+    "license": "MIT",
+    "homepage": "https://github.com/stratecode/php-profiler",
+    "require": {
+        "php": ">=7.4,<8.5"
+    },
+    "php-ext": {
+        "extension-name": "php_profiler",
+        "support-nts": true,
+        "support-zts": false,
+        "os-families-exclude": ["windows"],
+        "download-url-method": ["pre-packaged-binary", "composer-default"],
+        "configure-options": [
+            {
+                "name": "with-php-profiler-cargo",
+                "description": "Path to the cargo binary used to build the Rust core",
+                "needs-value": true
+            },
+            {
+                "name": "enable-php-profiler-rust-debug",
+                "description": "Build the Rust core in debug mode (much slower; for development)",
+                "needs-value": false
+            }
+        ]
+    }
+}

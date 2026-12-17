@@ -1,0 +1,53 @@
+# Builds prebuilt binaries for PIE and attaches them to a draft GitHub release.
+# Triggered by pushing a tag like v0.2.0. Publish the draft release manually
+# after checking the assets. See docs/RELEASING.md.
+name: Release binaries for PIE
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag must match Cargo.toml version
+        run: |
+          cargo_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test "v${cargo_version}" = "${GITHUB_REF_NAME}" \
+            || { echo "Tag ${GITHUB_REF_NAME} != Cargo.toml v${cargo_version}"; exit 1; }
+
+  binaries:
+    needs: check-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        php: ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"]
+        ts: ["nts"]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          tools: php-config, phpize
+          coverage: none
+        env:
+          phpts: ${{ matrix.ts }}
+      - name: Install libclang (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Build and upload to draft release
+        uses: php/pie-ext-binary-builder@0.0.2
+        with:
+          release-tag: ${{ github.ref_name }}
+          create-release: "true"
+          github-token: ${{ secrets.GITHUB_TOKEN }}

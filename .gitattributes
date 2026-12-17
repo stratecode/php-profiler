@@ -1,0 +1,8 @@
+# Keep PIE/Packagist source archives lean: only what is needed to build.
+/.github        export-ignore
+/docs           export-ignore
+/AGENTS.md      export-ignore
+/CLAUDE.md      export-ignore
+/CONTRIBUTING.md export-ignore
+/.gitattributes export-ignore
+/.gitignore     export-ignore

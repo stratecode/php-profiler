@@ -1,0 +1,28 @@
+[package]
+name = "php_profiler"
+version = "0.1.0-dev"
+edition = "2021"
+rust-version = "1.80"
+description = "A PHP profiling extension written in Rust (call tree, memory, SQL, I/O)"
+license = "MIT"
+repository = "https://github.com/stratecode/php-profiler"
+publish = false
+
+[lib]
+# Linked by the C shim (ext/php_profiler.c) into the final PHP module via phpize/make.
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[build-dependencies]
+bindgen = { version = "0.72", default-features = false, features = ["runtime"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = 1
+
+[profile.dev]
+panic = "abort"

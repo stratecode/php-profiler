@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "claude/**", "feat/**", "fix/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          tools: php-config, phpize
+      - run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  build-test:
+    name: PHP ${{ matrix.php }} (${{ matrix.ts }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"]
+        ts: ["nts"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          tools: php-config, phpize
+          extensions: pdo, pdo_sqlite
+          coverage: none
+        env:
+          phpts: ${{ matrix.ts }}
+      - run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Build with phpize (same flow PIE uses)
+        run: |
+          phpize
+          ./configure
+          make -j"$(nproc)"
+      - name: Smoke test
+        run: php -d extension="$PWD/modules/php_profiler.so" --ri php_profiler
+      - name: phpt tests
+        run: make test TESTS=tests/phpt NO_INTERACTION=1 REPORT_EXIT_STATUS=1

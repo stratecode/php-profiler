@@ -1,0 +1,15 @@
+#ifndef PHP_PHP_PROFILER_H
+#define PHP_PHP_PROFILER_H
+
+extern zend_module_entry php_profiler_module_entry;
+#define phpext_php_profiler_ptr &php_profiler_module_entry
+
+/* Implemented in Rust (src/lib.rs). */
+const char *php_profiler_rs_version(void);
+int php_profiler_rs_minit(int type, int module_number);
+int php_profiler_rs_mshutdown(int type, int module_number);
+int php_profiler_rs_rinit(int type, int module_number);
+int php_profiler_rs_rshutdown(int type, int module_number);
+void php_profiler_rs_minfo(zend_module_entry *zend_module);
+
+#endif
