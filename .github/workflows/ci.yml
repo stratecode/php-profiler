@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       # actions/checkout does not support SHA-256 repositories yet, so fetch manually.
       - name: Checkout (SHA-256 repository)
@@ -27,7 +27,13 @@ jobs:
         with:
           php-version: "8.3"
           tools: php-config, phpize
-      - run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - name: Install libclang (for bindgen)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libclang-dev clang
+          # Make bindgen load the libclang that matches the installed clang headers.
+          libclang=$(ls /usr/lib/llvm-*/lib/libclang.so 2>/dev/null | sort -V | tail -1)
+          echo "LIBCLANG_PATH=$(dirname "$libclang")" >> "$GITHUB_ENV"
+          echo "Using $libclang"
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -35,7 +41,7 @@ jobs:
 
   build-test:
     name: PHP ${{ matrix.php }} (${{ matrix.ts }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +63,13 @@ jobs:
           coverage: none
         env:
           phpts: ${{ matrix.ts }}
-      - run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - name: Install libclang (for bindgen)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libclang-dev clang
+          # Make bindgen load the libclang that matches the installed clang headers.
+          libclang=$(ls /usr/lib/llvm-*/lib/libclang.so 2>/dev/null | sort -V | tail -1)
+          echo "LIBCLANG_PATH=$(dirname "$libclang")" >> "$GITHUB_ENV"
+          echo "Using $libclang"
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Build with phpize (same flow PIE uses)
         run: |

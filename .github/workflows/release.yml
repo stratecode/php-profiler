@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   check-version:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       # actions/checkout does not support SHA-256 repositories yet, so fetch manually.
       - name: Checkout (SHA-256 repository)
@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
         php: ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"]
         ts: ["nts"]
     permissions:
@@ -53,9 +53,14 @@ jobs:
           coverage: none
         env:
           phpts: ${{ matrix.ts }}
-      - name: Install libclang (Linux)
+      - name: Install libclang (for bindgen, Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+        run: |
+          sudo apt-get update && sudo apt-get install -y libclang-dev clang
+          # Make bindgen load the libclang that matches the installed clang headers.
+          libclang=$(ls /usr/lib/llvm-*/lib/libclang.so 2>/dev/null | sort -V | tail -1)
+          echo "LIBCLANG_PATH=$(dirname "$libclang")" >> "$GITHUB_ENV"
+          echo "Using $libclang"
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Build and upload to draft release
         uses: php/pie-ext-binary-builder@0.0.2
