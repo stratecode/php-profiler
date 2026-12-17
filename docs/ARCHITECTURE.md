@@ -90,13 +90,36 @@ OPcache, APM agents) because handlers are chained by the engine.
 | `php_profiler.output_dir` | `/tmp` | anywhere | Directory for profiles (created if missing) |
 | `php_profiler.trigger` | `always` | anywhere | `always`: every request. `env`: only if env var `PHP_PROFILER_TRIGGER` equals `trigger_value` |
 | `php_profiler.trigger_value` | empty | anywhere | Secret for `env`. An empty secret never matches |
+| `php_profiler.sql` | `1` | anywhere | Capture PDO SQL calls |
+| `php_profiler.sql_literals` | `redact` | anywhere | `redact`: literals become `?`. `keep`: SQL text kept as written (may contain data) |
+| `php_profiler.sql_repeat_threshold` | `5` | anywhere | Calls from one call site that mark a query as `repeated`. `0` disables the flag |
 
 The C shim only registers these entries and hands the raw strings to Rust
 (`src/config.rs`), which interprets them. `env` reads the process environment:
 it works for CLI and for FPM pools that define `env[PHP_PROFILER_TRIGGER]`, but
 not for per-request FastCGI params. `cookie`/`query` triggers are planned (see ROADMAP).
 
-Planned for later phases: `php_profiler.output_format`, `php_profiler.sql_params`.
+Planned for later phases: `php_profiler.output_format`.
+
+## SQL capture
+
+SQL calls are recognised inside the same function hooks that build the call tree
+(no extra hook point, no dependency on a driver or ORM):
+
+1. On entry of `PDO::query`/`exec`/`prepare`, the SQL is read from the first argument slot of the call frame; for `PDOStatement::execute` the SQL comes from a map `statement object handle -> SQL` filled when `query()`/`prepare()` returned the statement.
+2. The SQL is normalised (`src/sql.rs`) before anything is stored.
+3. A synthetic child frame `SQL: <normalised sql>` is entered under the PDO method for the duration of the call, so the query is its own node and the PDO method keeps almost no exclusive time.
+4. On exit the return value gives success (`false`/exception = error) and, for `exec`, the affected rows. The event is aggregated by (kind, SQL) with its callers.
+
+```
+ PDO::query frame ──► [enter] ──► "SQL: SELECT ... = ?" child frame
+        │                                   │
+   driver runs query                        │
+        │                                   │
+ [leave: ok? rows? statement handle] ──► SqlCollector (count, time, callers)
+```
+
+Frame arguments are read with the engine's own layout (`ZEND_CALL_FRAME_SLOT`); this is covered by the phpt tests on every supported version.
 
 ## Output
 
@@ -105,6 +128,10 @@ One file per profiled request: `cachegrind.out.<script>.<pid>.<seq>` in
 growth; callgrind costs are unsigned, so negative deltas are clamped to 0).
 Inclusive costs are on the `calls=` edges, exclusive costs on the function lines.
 Open with QCachegrind/KCachegrind, Webgrind, or `gprof2dot -f callgrind`.
+
+When SQL was captured, a second file `sql.<script>.<pid>.<seq>.json` lists each
+distinct (kind, normalised SQL) with `count`, `errors`, `total_ns`, `max_ns`,
+`rows` (`exec` only), `callers` (function, line, count) and `repeated`.
 
 Naming differs by PHP version where PHP itself differs, for example closures are
 `{closure}` before 8.4 and `{closure:file:line}` from 8.4.

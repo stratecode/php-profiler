@@ -9,7 +9,9 @@ const char *php_profiler_rs_version(void);
 int php_profiler_rs_minit(int type, int module_number, const char *enable);
 int php_profiler_rs_mshutdown(int type, int module_number);
 int php_profiler_rs_rinit(int type, int module_number, const char *trigger,
-                          const char *trigger_value, const char *output_dir);
+                          const char *trigger_value, const char *output_dir,
+                          const char *sql, const char *sql_literals,
+                          const char *sql_repeat_threshold);
 int php_profiler_rs_rshutdown(int type, int module_number);
 void php_profiler_rs_minfo(zend_module_entry *zend_module);
 

@@ -19,14 +19,33 @@ function pp_rmdir(string $dir): void
     @rmdir($dir);
 }
 
+function pp_extdir(): string
+{
+    return realpath(ini_get('extension_dir')) ?: ini_get('extension_dir');
+}
+
+/** True if the extension is loaded here or available as a shared module. */
+function pp_has_ext(string $name): bool
+{
+    return extension_loaded($name) || is_file(PHP_EXTENSION_DIR . "/$name.so");
+}
+
 /**
+ * @param string[] $exts extra extensions the child needs (loaded only if shared; built-ins are already there)
  * @return array{out:string, code:int, files:string[], dir:string}
  */
-function pp_run(string $script, array $ini = [], array $env = [], bool $enable = true): array
+function pp_run(string $script, array $ini = [], array $env = [], bool $enable = true, array $exts = []): array
 {
     $dir = pp_tmpdir();
-    $args = [PHP_BINARY, '-n', '-d', 'extension_dir=' . (realpath(ini_get('extension_dir')) ?: ini_get('extension_dir')),
-        '-d', 'extension=php_profiler', '-d', 'memory_limit=256M'];
+    $args = [PHP_BINARY, '-n', '-d', 'extension_dir=' . pp_extdir()];
+    foreach ($exts as $e) {
+        // PHP's own extension dir, not the test one (which only holds php_profiler).
+        if (is_file(PHP_EXTENSION_DIR . "/$e.so")) {
+            $args[] = '-d';
+            $args[] = 'extension=' . PHP_EXTENSION_DIR . "/$e.so";
+        }
+    }
+    array_push($args, '-d', 'extension=php_profiler', '-d', 'memory_limit=256M');
     $ini = ['php_profiler.enable' => $enable ? '1' : '0', 'php_profiler.output_dir' => $dir] + $ini;
     foreach ($ini as $k => $v) {
         $args[] = '-d';
@@ -37,7 +56,8 @@ function pp_run(string $script, array $ini = [], array $env = [], bool $enable =
     $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
     $code = proc_close($proc);
     $files = glob($dir . '/cachegrind.out.*') ?: [];
-    return ['out' => $out, 'code' => $code, 'files' => $files, 'dir' => $dir];
+    $sql = glob($dir . '/sql.*.json') ?: [];
+    return ['out' => $out, 'code' => $code, 'files' => $files, 'sql' => $sql, 'dir' => $dir];
 }
 
 /**
@@ -96,4 +116,33 @@ function pp_calls_prefixed(array $p, string $prefix): int
         }
     }
     return $n;
+}
+
+/** Decoded SQL summary; queries indexed by "kind: sql". */
+function pp_json_decode(string $path): array
+{
+    if (function_exists('json_decode')) {
+        return json_decode(file_get_contents($path), true);
+    }
+    // PHP 7.4 builds ship json as a shared extension that the test PHP did not load:
+    // decode in a child process that loads it, and bring the result back serialized.
+    $args = [PHP_BINARY, '-n'];
+    if (is_file(PHP_EXTENSION_DIR . '/json.so')) {
+        array_push($args, '-d', 'extension=' . PHP_EXTENSION_DIR . '/json.so');
+    }
+    array_push($args, '-r', 'echo serialize(json_decode(file_get_contents($argv[1]), true));', $path);
+    $proc = proc_open($args, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out = stream_get_contents($pipes[1]);
+    proc_close($proc);
+    return unserialize($out);
+}
+
+function pp_sql(string $path): array
+{
+    $d = pp_json_decode($path);
+    $by = [];
+    foreach ($d['queries'] as $q) {
+        $by[$q['kind'] . ': ' . $q['sql']] = $q;
+    }
+    return ['doc' => $d, 'by' => $by];
 }

@@ -33,18 +33,23 @@ Scope changes decided while implementing (see ADR 0004 and 0005):
 - Triggers `cookie` and `query` are deferred: request globals are not available at RINIT. They need a post-request-startup hook and move to a later phase.
 - Peak memory per function moves to phase 3 (phase 1 records net memory change).
 
-## Phase 2: SQL through PDO
+## Phase 2: SQL through PDO (done)
 
 Goal: see every query in context.
 
-- Wrap `PDO::query`, `PDO::exec`, `PDO::prepare` and `PDOStatement::execute`
-- Record SQL text, bound parameters (optionally redacted), duration, row count,
-  driver, and the call-tree node that triggered it
-- N+1 detection: same normalized query executed repeatedly from the same call site
-- Export: SQL as call-tree nodes in cachegrind plus a JSON summary per request
+- [x] Capture `PDO::query`, `PDO::exec`, `PDO::prepare` and `PDOStatement::execute` (any driver, any ORM)
+- [x] Record normalised SQL, duration, error flag, the function and line that made the call; `execute()` is mapped to its `prepare()` SQL
+- [x] Rows affected for `exec()`
+- [x] Repeated-query detection: the same query from the same call site at least N times (`php_profiler.sql_repeat_threshold`, default 5), the signature of an N+1
+- [x] Export: SQL calls as child nodes of the PDO method in cachegrind, plus `sql.<script>.<pid>.<seq>.json`
+- [x] Literals redacted by default; bound parameter values are never captured
+- [x] phpt tests against SQLite (no external services) on 7.4 to 8.4
 
-Acceptance: phpt tests against SQLite (no external services) covering
-prepared and unprepared statements, errors and N+1 detection.
+Scope decisions (ADR 0006):
+
+- Bound parameter values are not captured at all (safest default). Capturing them under an explicit opt-in is a later item.
+- Row counts for `query()`/`execute()` need `PDOStatement::rowCount()`, which would mean calling PHP from inside a hook; only `exec()` reports rows for now.
+- Prepared statements created through other paths (e.g. `PDO::connect()` subclasses overriding `prepare` natively) are reported as `<unknown statement>` on `execute()` if their `prepare()` was not observed.
 
 ## Phase 3: Memory and I/O
 

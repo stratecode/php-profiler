@@ -7,8 +7,8 @@ unsafe extern "C" fn begin(ex: *mut zend_execute_data) {
     on_enter(ex);
 }
 
-unsafe extern "C" fn end(ex: *mut zend_execute_data, _retval: *mut zval) {
-    on_leave(ex);
+unsafe extern "C" fn end(ex: *mut zend_execute_data, retval: *mut zval) {
+    on_leave(ex, retval);
 }
 
 unsafe extern "C" fn init(_ex: *mut zend_execute_data) -> zend_observer_fcall_handlers {

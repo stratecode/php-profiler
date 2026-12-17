@@ -25,6 +25,9 @@ PHP_INI_BEGIN()
     PHP_INI_ENTRY("php_profiler.output_dir", "/tmp", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.trigger", "always", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.trigger_value", "", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.sql", "1", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.sql_literals", "redact", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.sql_repeat_threshold", "5", PHP_INI_ALL, NULL)
 PHP_INI_END()
 
 static PHP_MINIT_FUNCTION(php_profiler)
@@ -48,7 +51,10 @@ static PHP_RINIT_FUNCTION(php_profiler)
     return php_profiler_rs_rinit(type, module_number,
                                  INI_STR("php_profiler.trigger"),
                                  INI_STR("php_profiler.trigger_value"),
-                                 INI_STR("php_profiler.output_dir")) == 0
+                                 INI_STR("php_profiler.output_dir"),
+                                 INI_STR("php_profiler.sql"),
+                                 INI_STR("php_profiler.sql_literals"),
+                                 INI_STR("php_profiler.sql_repeat_threshold")) == 0
         ? SUCCESS : FAILURE;
 }
 
