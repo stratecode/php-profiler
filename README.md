@@ -131,8 +131,9 @@ removed before the first usable release, because its stacks were an estimate; ex
 
 ### Overhead
 
-About 95 ns per call; 1.1 to 1.6x on typical code, about 3.2x on code made only of
-tiny calls, against 8 to 43x for Xdebug's profiler. Details and how to reproduce on
+About 95 to 130 ns per call (depends on the machine); 1.2 to 1.5x on typical code, about 3.3x
+on code made only of tiny calls, against 9 to 46x for Xdebug's profiler. Installed but
+disabled (`php_profiler.enable=0`) it costs nothing measurable (within 3% of plain PHP, like Xdebug's off mode). Details and how to reproduce on
 the `stratecode/php` images: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### File and stream I/O
