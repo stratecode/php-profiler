@@ -2,9 +2,11 @@
 //! state is thread-local so a future ZTS build only needs per-thread RINIT/RSHUTDOWN.
 
 use crate::clock;
-use crate::collector::Collector;
+use crate::collector::{Collector, MemSample};
 use crate::export::{cachegrind, json};
+use crate::io::{IoCollector, IoKind};
 use crate::sql::{SqlCollector, SqlKind};
+use crate::worker;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ pub struct Settings {
     pub sql_enabled: bool,
     pub keep_literals: bool,
     pub repeat_threshold: u32,
+    pub io_enabled: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +29,7 @@ impl Default for Settings {
             sql_enabled: true,
             keep_literals: false,
             repeat_threshold: 5,
+            io_enabled: true,
         }
     }
 }
@@ -40,10 +44,44 @@ pub struct PendingSql {
     pub start_ns: u64,
 }
 
+/// A file/stream function call that has started and not yet finished.
+pub struct PendingIo {
+    pub token: usize,
+    pub function: String,
+    pub kind: IoKind,
+    pub path: Option<String>,
+    pub bytes: crate::io::Bytes,
+    pub start_ns: u64,
+}
+
+/// GC counters of the engine (`zend_gc_get_status`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GcStatus {
+    pub runs: u64,
+    pub collected: u64,
+}
+
+/// Engine and process measurements taken at request start and end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub mem: MemSample,
+    /// Heap reserved from the OS (`real_usage`).
+    pub real_usage: i64,
+    pub real_peak: i64,
+    pub gc: GcStatus,
+    /// Resident set size of the process (Linux only).
+    pub rss: Option<u64>,
+}
+
 pub struct Request {
     pub collector: Collector,
     pub sql: SqlCollector,
+    pub io: IoCollector,
     pub pending: Vec<PendingSql>,
+    pub pending_io: Vec<PendingIo>,
+    pub start: Snapshot,
+    /// Time spent in `gc_collect_cycles`.
+    pub gc_ns: u64,
     /// `PDOStatement` object handle -> normalised SQL, so `execute()` knows its query.
     pub statements: HashMap<u32, String>,
     pub settings: Settings,
@@ -68,13 +106,17 @@ pub fn with_request<R>(f: impl FnOnce(&mut Request) -> R) -> Option<R> {
     REQUEST.with(|r| r.borrow_mut().as_mut().map(f))
 }
 
-pub fn start_request(settings: Settings) {
+pub fn start_request(settings: Settings, start: Snapshot) {
     clock::init();
     REQUEST.with(|r| {
         *r.borrow_mut() = Some(Request {
             collector: Collector::new(),
             sql: SqlCollector::new(),
+            io: IoCollector::new(),
             pending: Vec::new(),
+            pending_io: Vec::new(),
+            start,
+            gc_ns: 0,
             statements: HashMap::new(),
             settings,
         })
@@ -87,15 +129,17 @@ pub fn start_request(settings: Settings) {
 pub struct Written {
     pub cachegrind: PathBuf,
     pub sql: Option<PathBuf>,
+    pub io: Option<PathBuf>,
+    pub memory: PathBuf,
 }
 
 /// Stops collecting, closes open frames and writes the profile.
-pub fn end_request(mem_now: i64) -> Result<Option<Written>, String> {
+pub fn end_request(end: Snapshot) -> Result<Option<Written>, String> {
     ACTIVE.with(|a| a.set(false));
     let Some(mut req) = REQUEST.with(|r| r.borrow_mut().take()) else {
         return Ok(None);
     };
-    req.collector.finish(clock::now_ns(), mem_now);
+    req.collector.finish(clock::now_ns(), end.mem);
     if req.collector.is_empty() {
         return Ok(None);
     }
@@ -123,9 +167,34 @@ pub fn end_request(mem_now: i64) -> Result<Option<Written>, String> {
         std::fs::write(&p, doc).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
         Some(p)
     };
+    let io_path = if req.io.is_empty() {
+        None
+    } else {
+        let p = dir.join(format!("io.{stem}.json"));
+        std::fs::write(&p, json::render_io(&req.io, &cmd, version))
+            .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        Some(p)
+    };
+
+    let report = json::MemoryReport {
+        start: req.start,
+        end,
+        gc_ns: req.gc_ns,
+        pid: std::process::id(),
+        worker: worker::record_request(end.rss),
+    };
+    let mem_path = dir.join(format!("memory.{stem}.json"));
+    std::fs::write(
+        &mem_path,
+        json::render_memory(&report, &req.collector, &cmd, version),
+    )
+    .map_err(|e| format!("cannot write {}: {e}", mem_path.display()))?;
+
     Ok(Some(Written {
         cachegrind: cg_path,
         sql: sql_path,
+        io: io_path,
+        memory: mem_path,
     }))
 }
 
@@ -177,11 +246,11 @@ mod tests {
     #[test]
     fn request_lifecycle_writes_cachegrind_and_sql() {
         let dir = tmp("both");
-        start_request(settings(&dir));
+        start_request(settings(&dir), Snapshot::default());
         assert!(is_active());
         with_request(|r| {
             let id = r.collector.intern("{main}", "/t/x.php", 0);
-            r.collector.enter(1, id, 0, 0, 0);
+            r.collector.enter(1, id, 0, 0, MemSample::default());
             r.sql.record(SqlEvent {
                 kind: SqlKind::Query,
                 sql: "SELECT ?".into(),
@@ -192,7 +261,9 @@ mod tests {
                 call_line: 2,
             });
         });
-        let w = end_request(0).unwrap().expect("files written");
+        let w = end_request(Snapshot::default())
+            .unwrap()
+            .expect("files written");
         assert!(!is_active());
         let body = std::fs::read_to_string(&w.cachegrind).unwrap();
         assert!(body.contains("fn={main}") && body.contains("cmd: /t/x.php"));
@@ -204,19 +275,22 @@ mod tests {
     #[test]
     fn no_sql_file_when_no_queries() {
         let dir = tmp("nosql");
-        start_request(settings(&dir));
+        start_request(settings(&dir), Snapshot::default());
         with_request(|r| {
             let id = r.collector.intern("{main}", "/t/x.php", 0);
-            r.collector.enter(1, id, 0, 0, 0);
+            r.collector.enter(1, id, 0, 0, MemSample::default());
         });
-        let w = end_request(0).unwrap().unwrap();
+        let w = end_request(Snapshot::default()).unwrap().unwrap();
         assert!(w.sql.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn empty_request_writes_nothing() {
-        start_request(settings(Path::new("/nonexistent-should-not-be-created/x")));
-        assert_eq!(end_request(0).unwrap(), None);
+        start_request(
+            settings(Path::new("/nonexistent-should-not-be-created/x")),
+            Snapshot::default(),
+        );
+        assert_eq!(end_request(Snapshot::default()).unwrap(), None);
     }
 }

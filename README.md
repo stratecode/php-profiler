@@ -90,6 +90,27 @@ then start the process with `PHP_PROFILER_TRIGGER=<secret>`.
 | `php_profiler.sql` | `1` | Capture PDO SQL calls |
 | `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
 | `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
+| `php_profiler.io` | `1` | Capture file and stream I/O (`io.*.json`) |
+
+### Memory, GC and worker trend
+
+Every profiled request also writes `memory.<script>.<pid>.<seq>.json`:
+
+- `memory`: usage at start and end, peak, growth, and the real (OS-reserved) heap
+- `gc`: runs, cycles collected and time spent in the collector during the request
+- `worker`: process id, requests seen by this process, RSS (Linux) and, after enough
+  requests, the growth per request with `suspected_leak`
+- `functions_by_peak`: the 100 functions whose calls raised memory the most (callees included)
+
+Includes show up in the call tree as `compile: /path/file.php` nodes. Only the
+compile/load step is measured; with opcache, cache hits are not compiled and
+therefore not shown.
+
+### File and stream I/O
+
+`io.<script>.<pid>.<seq>.json` lists bytes read and written, calls, errors and
+time per function and per path (top 100; credentials and query strings are
+removed from URLs). Disable with `php_profiler.io=0`.
 
 ### SQL
 

@@ -93,6 +93,7 @@ OPcache, APM agents) because handlers are chained by the engine.
 | `php_profiler.sql` | `1` | anywhere | Capture PDO SQL calls |
 | `php_profiler.sql_literals` | `redact` | anywhere | `redact`: literals become `?`. `keep`: SQL text kept as written (may contain data) |
 | `php_profiler.sql_repeat_threshold` | `5` | anywhere | Calls from one call site that mark a query as `repeated`. `0` disables the flag |
+| `php_profiler.io` | `1` | anywhere | Capture file/stream I/O |
 
 The C shim only registers these entries and hands the raw strings to Rust
 (`src/config.rs`), which interprets them. `env` reads the process environment:
@@ -133,10 +134,16 @@ When SQL was captured, a second file `sql.<script>.<pid>.<seq>.json` lists each
 distinct (kind, normalised SQL) with `count`, `errors`, `total_ns`, `max_ns`,
 `rows` (`exec` only), `callers` (function, line, count) and `repeated`.
 
+Every request also writes `memory.<script>.<pid>.<seq>.json` (request memory,
+GC, worker RSS trend, top functions by peak) and, when file functions were
+called, `io.<script>.<pid>.<seq>.json`. Includes appear as `compile: PATH`
+nodes; see [ADR 0007](adr/0007-phase-3-compile-gc-io-worker.md).
+
 Naming differs by PHP version where PHP itself differs, for example closures are
 `{closure}` before 8.4 and `{closure:file:line}` from 8.4.
 
-Known limits of phase 1: includes are attributed to the including function;
+Known limits: the top-level code of an included file is attributed to the
+including function (only compilation is a frame);
 generators are recorded per resume; function-name strings are built on every
 call (a per-function cache comes with the phase 4 overhead work).
 

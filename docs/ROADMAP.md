@@ -55,12 +55,13 @@ Scope decisions (ADR 0006):
 
 Goal: find memory holes and disk-heavy code.
 
-- Per-function memory peaks (phase 1 records the net change) as their own metric
-- Record `include`/`require`/`eval` as frames by hooking `zend_include_or_eval`
-- GC runs, collected cycles and time spent in GC
-- Cross-request memory growth per FPM worker (leak detection)
-- File/stream I/O: wrap `fopen`, `fread`, `fwrite`, `file_get_contents`,
-  `file_put_contents`, `include`/`require` and stream operations; record time and bytes
+- [x] Per-function memory peaks (phase 1 records the net change) as their own metric
+- [x] Includes/requires as `compile: PATH` frames through `zend_compile_file`
+  (scope change: executing an included file is not a frame, `eval` is not recorded; see ADR 0007)
+- [x] GC runs, collected cycles and time spent in GC
+- [x] Cross-request memory growth per worker process (RSS trend, leak hint)
+- [x] File/stream I/O: `file_get_contents`, `file_put_contents`, `fopen`, `fread`,
+  `fwrite` and related functions; time, bytes and paths
 
 Acceptance: fixtures with deliberate leaks and I/O patterns are detected and
 reported on every PHP version.

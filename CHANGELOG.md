@@ -7,6 +7,8 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- Phase 3: per-function peak memory, `compile: PATH` frames for includes, GC runs/collected/time, file and stream I/O (`io.*.json`), request memory report with worker RSS trend (`memory.*.json`).
+- INI: `php_profiler.io`.
 - Phase 2: PDO SQL capture (`query`, `exec`, `prepare`, `execute`) with literal redaction, per-call-site repeated-query detection, SQL nodes in the cachegrind output and a `sql.*.json` summary.
 - INI: `php_profiler.sql`, `php_profiler.sql_literals`, `php_profiler.sql_repeat_threshold`.
 - Project skeleton: Rust core with bindgen bindings, thin C shim, phpize build integration.

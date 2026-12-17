@@ -57,7 +57,9 @@ function pp_run(string $script, array $ini = [], array $env = [], bool $enable =
     $code = proc_close($proc);
     $files = glob($dir . '/cachegrind.out.*') ?: [];
     $sql = glob($dir . '/sql.*.json') ?: [];
-    return ['out' => $out, 'code' => $code, 'files' => $files, 'sql' => $sql, 'dir' => $dir];
+    $io = glob($dir . '/io.*.json') ?: [];
+    $memory = glob($dir . '/memory.*.json') ?: [];
+    return ['out' => $out, 'code' => $code, 'files' => $files, 'sql' => $sql, 'io' => $io, 'memory' => $memory, 'dir' => $dir];
 }
 
 /**

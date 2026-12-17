@@ -4,6 +4,8 @@
 //! Events: `Time_(ns)` (wall time) and `Memory_(bytes)` (net memory growth).
 //! Callgrind costs are unsigned, so negative memory deltas are clamped to 0.
 
+#[cfg(test)]
+use crate::collector::MemSample;
 use crate::collector::{Collector, Cost};
 use std::fmt::Write;
 
@@ -75,18 +77,22 @@ pub fn render(c: &Collector, cmd: &str, version: &str) -> String {
 mod tests {
     use super::*;
 
+    fn m(u: i64) -> MemSample {
+        MemSample::new(u, u)
+    }
+
     #[test]
     fn renders_expected_document() {
         let mut c = Collector::new();
         let main = c.intern("{main}", "/app/a.php", 0);
         let foo = c.intern("foo", "/app/a.php", 3);
         let strlen = c.intern("strlen", "", 0);
-        c.enter(1, main, 0, 0, 1000);
-        c.enter(2, foo, 12, 10, 1000);
-        c.enter(3, strlen, 4, 20, 1000);
-        c.leave(3, 25, 1000);
-        c.leave(2, 70, 1500);
-        c.leave(1, 100, 1500);
+        c.enter(1, main, 0, 0, m(1000));
+        c.enter(2, foo, 12, 10, m(1000));
+        c.enter(3, strlen, 4, 20, m(1000));
+        c.leave(3, 25, m(1000));
+        c.leave(2, 70, m(1500));
+        c.leave(1, 100, m(1500));
 
         let got = render(&c, "/app/a.php", "0.0.0");
         let expected = "\
@@ -127,8 +133,8 @@ fn=strlen
     fn negative_memory_is_clamped_and_names_are_sanitised() {
         let mut c = Collector::new();
         let f = c.intern("we\nird", "x.php", 1);
-        c.enter(1, f, 0, 0, 1000);
-        c.leave(1, 5, 400);
+        c.enter(1, f, 0, 0, m(1000));
+        c.leave(1, 5, m(400));
         let got = render(&c, "x\ny", "0");
         assert!(got.contains("cmd: x y\n"));
         assert!(got.contains("fn=we ird\n"));

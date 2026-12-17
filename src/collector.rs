@@ -25,6 +25,21 @@ pub struct FuncInfo {
     pub line: u32,
 }
 
+/// Memory reading at a call boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemSample {
+    /// Current usage in bytes.
+    pub usage: i64,
+    /// Process-wide high-water mark of usage so far.
+    pub peak: i64,
+}
+
+impl MemSample {
+    pub fn new(usage: i64, peak: i64) -> Self {
+        MemSample { usage, peak }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
     pub time_ns: u64,
@@ -51,6 +66,10 @@ pub struct FuncStats {
     pub calls: u64,
     /// Exclusive cost (own work, without callees).
     pub exclusive: Cost,
+    /// Highest memory growth above the usage at entry, over all calls
+    /// (callees included). Observed at call boundaries, and exact when the call
+    /// raised the process high-water mark. Never negative.
+    pub peak_mem: i64,
 }
 
 struct Frame {
@@ -61,6 +80,9 @@ struct Frame {
     call_line: u32,
     start_ns: u64,
     start_mem: i64,
+    start_peak: i64,
+    /// Highest usage seen while this frame was open.
+    max_mem: i64,
     child: Cost,
 }
 
@@ -110,13 +132,25 @@ impl Collector {
 
     /// Records the start of a call. `call_line` is the line in the caller
     /// that made the call (0 if unknown).
-    pub fn enter(&mut self, token: usize, func: FuncId, call_line: u32, now_ns: u64, mem: i64) {
+    pub fn enter(
+        &mut self,
+        token: usize,
+        func: FuncId,
+        call_line: u32,
+        now_ns: u64,
+        mem: MemSample,
+    ) {
+        if let Some(parent) = self.stack.last_mut() {
+            parent.max_mem = parent.max_mem.max(mem.usage);
+        }
         self.stack.push(Frame {
             token,
             func,
             call_line,
             start_ns: now_ns,
-            start_mem: mem,
+            start_mem: mem.usage,
+            start_peak: mem.peak,
+            max_mem: mem.usage,
             child: Cost::default(),
         });
     }
@@ -126,7 +160,7 @@ impl Collector {
     /// If frames above it are still open (their `leave` was lost, e.g. a
     /// generator that never resumed), they are closed first. If the token is
     /// not on the stack the event is ignored and counted.
-    pub fn leave(&mut self, token: usize, now_ns: u64, mem: i64) {
+    pub fn leave(&mut self, token: usize, now_ns: u64, mem: MemSample) {
         let Some(pos) = self.stack.iter().rposition(|f| f.token == token) else {
             self.unmatched_leaves += 1;
             return;
@@ -137,19 +171,24 @@ impl Collector {
     }
 
     /// Closes every open frame (end of request, `exit()`, fatal error).
-    pub fn finish(&mut self, now_ns: u64, mem: i64) {
+    pub fn finish(&mut self, now_ns: u64, mem: MemSample) {
         while !self.stack.is_empty() {
             self.pop(now_ns, mem);
         }
     }
 
-    fn pop(&mut self, now_ns: u64, mem: i64) {
+    fn pop(&mut self, now_ns: u64, mem: MemSample) {
         let Some(frame) = self.stack.pop() else {
             return;
         };
+        let mut max_mem = frame.max_mem.max(mem.usage);
+        if mem.peak > frame.start_peak {
+            // The call raised the process high-water mark: that value was reached inside it.
+            max_mem = max_mem.max(mem.peak);
+        }
         let inclusive = Cost {
             time_ns: now_ns.saturating_sub(frame.start_ns),
-            mem: mem.saturating_sub(frame.start_mem),
+            mem: mem.usage.saturating_sub(frame.start_mem),
         };
         let exclusive = Cost {
             time_ns: inclusive.time_ns.saturating_sub(frame.child.time_ns),
@@ -159,8 +198,10 @@ impl Collector {
         let stats = &mut self.stats[frame.func];
         stats.calls += 1;
         stats.exclusive.add(exclusive);
+        stats.peak_mem = stats.peak_mem.max(max_mem.saturating_sub(frame.start_mem));
 
         if let Some(parent) = self.stack.last_mut() {
+            parent.max_mem = parent.max_mem.max(max_mem);
             parent.child.add(inclusive);
             let edge = self
                 .edges
@@ -201,6 +242,10 @@ impl Collector {
 mod tests {
     use super::*;
 
+    fn m(usage: i64) -> MemSample {
+        MemSample::new(usage, usage)
+    }
+
     fn c() -> Collector {
         Collector::new()
     }
@@ -212,12 +257,12 @@ mod tests {
         let foo = c.intern("foo", "a.php", 3);
         let bar = c.intern("bar", "a.php", 7);
 
-        c.enter(1, main, 0, 0, 1000);
-        c.enter(2, foo, 10, 10, 1000);
-        c.enter(3, bar, 4, 20, 1000);
-        c.leave(3, 50, 1000); // bar: 30ns
-        c.leave(2, 70, 1000); // foo: 60ns incl, 30ns excl
-        c.leave(1, 100, 1000); // main: 100ns incl, 40ns excl
+        c.enter(1, main, 0, 0, m(1000));
+        c.enter(2, foo, 10, 10, m(1000));
+        c.enter(3, bar, 4, 20, m(1000));
+        c.leave(3, 50, m(1000)); // bar: 30ns
+        c.leave(2, 70, m(1000)); // foo: 60ns incl, 30ns excl
+        c.leave(1, 100, m(1000)); // main: 100ns incl, 40ns excl
 
         assert_eq!(c.stats(bar).exclusive.time_ns, 30);
         assert_eq!(c.stats(foo).exclusive.time_ns, 30);
@@ -232,13 +277,13 @@ mod tests {
         let mut c = c();
         let main = c.intern("{main}", "a.php", 0);
         let foo = c.intern("foo", "a.php", 3);
-        c.enter(1, main, 0, 0, 0);
+        c.enter(1, main, 0, 0, m(0));
         for (i, line) in [10u32, 10, 11].iter().enumerate() {
             let t = 1 + i * 10;
-            c.enter(100 + i, foo, *line, t as u64, 0);
-            c.leave(100 + i, t as u64 + 5, 0);
+            c.enter(100 + i, foo, *line, t as u64, m(0));
+            c.leave(100 + i, t as u64 + 5, m(0));
         }
-        c.leave(1, 100, 0);
+        c.leave(1, 100, m(0));
 
         let edges: Vec<_> = c.edges().map(|(a, b, l, e)| (a, b, l, e.calls)).collect();
         assert_eq!(edges, vec![(main, foo, 10, 2), (main, foo, 11, 1)]);
@@ -250,12 +295,12 @@ mod tests {
     fn recursion_counts_every_call() {
         let mut c = c();
         let f = c.intern("fact", "a.php", 1);
-        c.enter(1, f, 0, 0, 0);
-        c.enter(2, f, 2, 10, 0);
-        c.enter(3, f, 2, 20, 0);
-        c.leave(3, 30, 0);
-        c.leave(2, 40, 0);
-        c.leave(1, 50, 0);
+        c.enter(1, f, 0, 0, m(0));
+        c.enter(2, f, 2, 10, m(0));
+        c.enter(3, f, 2, 20, m(0));
+        c.leave(3, 30, m(0));
+        c.leave(2, 40, m(0));
+        c.leave(1, 50, m(0));
         assert_eq!(c.stats(f).calls, 3);
         // Exclusive times: 10 + 10 + 10 + ... = total 50 (no double counting).
         assert_eq!(c.stats(f).exclusive.time_ns, 50);
@@ -270,12 +315,12 @@ mod tests {
         let main = c.intern("{main}", "a.php", 0);
         let alloc = c.intern("alloc", "a.php", 1);
         let free = c.intern("free", "a.php", 2);
-        c.enter(1, main, 0, 0, 100);
-        c.enter(2, alloc, 1, 0, 100);
-        c.leave(2, 1, 600); // +500
-        c.enter(3, free, 2, 1, 600);
-        c.leave(3, 2, 200); // -400
-        c.leave(1, 3, 300); // main net +200: self = 200 - 500 + 400 = 100
+        c.enter(1, main, 0, 0, m(100));
+        c.enter(2, alloc, 1, 0, m(100));
+        c.leave(2, 1, m(600)); // +500
+        c.enter(3, free, 2, 1, m(600));
+        c.leave(3, 2, m(200)); // -400
+        c.leave(1, 3, m(300)); // main net +200: self = 200 - 500 + 400 = 100
         assert_eq!(c.stats(alloc).exclusive.mem, 500);
         assert_eq!(c.stats(free).exclusive.mem, -400);
         assert_eq!(c.stats(main).exclusive.mem, 100);
@@ -286,9 +331,9 @@ mod tests {
         let mut c = c();
         let main = c.intern("{main}", "a.php", 0);
         let foo = c.intern("foo", "a.php", 1);
-        c.enter(1, main, 0, 0, 0);
-        c.enter(2, foo, 5, 10, 0);
-        c.finish(100, 0); // as after exit()
+        c.enter(1, main, 0, 0, m(0));
+        c.enter(2, foo, 5, 10, m(0));
+        c.finish(100, m(0)); // as after exit()
         assert_eq!(c.depth(), 0);
         assert_eq!(c.stats(foo).exclusive.time_ns, 90);
         assert_eq!(c.stats(main).exclusive.time_ns, 10);
@@ -299,9 +344,9 @@ mod tests {
         let mut c = c();
         let main = c.intern("{main}", "a.php", 0);
         let gen = c.intern("gen", "a.php", 1);
-        c.enter(1, main, 0, 0, 0);
-        c.enter(2, gen, 5, 10, 0);
-        c.leave(1, 100, 0); // inner leave never came
+        c.enter(1, main, 0, 0, m(0));
+        c.enter(2, gen, 5, 10, m(0));
+        c.leave(1, 100, m(0)); // inner leave never came
         assert_eq!(c.depth(), 0);
         assert_eq!(c.stats(gen).calls, 1);
         assert_eq!(c.stats(main).calls, 1);
@@ -311,8 +356,8 @@ mod tests {
     fn unknown_leave_is_ignored() {
         let mut c = c();
         let main = c.intern("{main}", "a.php", 0);
-        c.enter(1, main, 0, 0, 0);
-        c.leave(99, 10, 0);
+        c.enter(1, main, 0, 0, m(0));
+        c.leave(99, 10, m(0));
         assert_eq!(c.depth(), 1);
         assert_eq!(c.unmatched_leaves, 1);
     }
@@ -321,8 +366,8 @@ mod tests {
     fn time_going_backwards_does_not_underflow() {
         let mut c = c();
         let f = c.intern("f", "a.php", 1);
-        c.enter(1, f, 0, 100, 0);
-        c.leave(1, 50, 0);
+        c.enter(1, f, 0, 100, m(0));
+        c.leave(1, 50, m(0));
         assert_eq!(c.stats(f).exclusive.time_ns, 0);
     }
 
@@ -334,5 +379,61 @@ mod tests {
         let a2 = c.intern("run", "a.php", 1);
         assert_ne!(a, b);
         assert_eq!(a, a2);
+    }
+
+    #[test]
+    fn peak_sees_spikes_inside_callees() {
+        let mut c = c();
+        let main = c.intern("{main}", "a.php", 0);
+        let work = c.intern("work", "a.php", 1);
+        let spike = c.intern("range", "", 0);
+        c.enter(1, main, 0, 0, m(1000));
+        c.enter(2, work, 1, 1, m(1000));
+        c.enter(3, spike, 2, 2, m(1000));
+        c.leave(3, 3, m(9000)); // callee ends with 8000 more
+        c.enter(4, spike, 3, 4, m(9000));
+        c.leave(4, 5, m(1500)); // memory released again
+        c.leave(2, 6, m(1200));
+        c.leave(1, 7, m(1200));
+        assert_eq!(c.stats(spike).peak_mem, 8000);
+        assert_eq!(c.stats(work).peak_mem, 8000); // spike visible to the caller
+        assert_eq!(c.stats(main).peak_mem, 8000);
+        assert_eq!(c.stats(work).exclusive.mem, 200 - (8000 + (1500 - 9000)));
+    }
+
+    #[test]
+    fn peak_uses_raised_high_water_mark() {
+        let mut c = c();
+        let f = c.intern("f", "a.php", 1);
+        // Allocated 5000 and freed it again inside f, which raised the process peak.
+        c.enter(1, f, 0, 0, MemSample::new(1000, 1000));
+        c.leave(1, 1, MemSample::new(1000, 6000));
+        assert_eq!(c.stats(f).peak_mem, 5000);
+        // An earlier, higher peak says nothing about this call.
+        let g = c.intern("g", "a.php", 2);
+        c.enter(2, g, 0, 2, MemSample::new(1000, 6000));
+        c.leave(2, 3, MemSample::new(1100, 6000));
+        assert_eq!(c.stats(g).peak_mem, 100);
+    }
+
+    #[test]
+    fn peak_is_never_negative() {
+        let mut c = c();
+        let f = c.intern("f", "a.php", 1);
+        c.enter(1, f, 0, 0, m(5000));
+        c.leave(1, 1, m(100)); // freed more than it allocated
+        assert_eq!(c.stats(f).peak_mem, 0);
+        assert!(c.stats(f).exclusive.mem < 0);
+    }
+
+    #[test]
+    fn peak_is_max_over_calls() {
+        let mut c = c();
+        let f = c.intern("f", "a.php", 1);
+        for (i, grow) in [100i64, 900, 300].iter().enumerate() {
+            c.enter(i + 1, f, 0, 0, m(1000));
+            c.leave(i + 1, 1, m(1000 + grow));
+        }
+        assert_eq!(c.stats(f).peak_mem, 900);
     }
 }

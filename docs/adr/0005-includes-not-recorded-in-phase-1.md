@@ -1,6 +1,6 @@
 # ADR 0005: Includes are not recorded as frames in phase 1
 
-- Status: accepted
+- Status: accepted; the planned `zend_include_or_eval` hook was replaced by [ADR 0007](0007-phase-3-compile-gc-io-worker.md)
 - Date: 2026-12-17
 
 ## Context

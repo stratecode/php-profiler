@@ -1,4 +1,4 @@
-//! Extraction of SQL-related data from PDO call frames.
+//! Extraction of arguments and return values from call frames (PDO and I/O functions).
 
 use super::zstr;
 use crate::ffi::*;
@@ -52,6 +52,8 @@ pub struct Ret {
     pub int: Option<i64>,
     /// Handle of a returned object (the `PDOStatement` of `query`/`prepare`).
     pub object: Option<u32>,
+    /// Length of a returned string (bytes read by `file_get_contents`, `fread`, ...).
+    pub str_len: Option<u64>,
 }
 
 /// # Safety
@@ -66,12 +68,17 @@ pub unsafe fn inspect_return(rv: *const zval) -> Ret {
         IS_LONG => Ret {
             ok: true,
             int: Some((*rv).value.lval as i64),
-            object: None,
+            ..Ret::default()
+        },
+        IS_STRING if !(*rv).value.str_.is_null() => Ret {
+            ok: true,
+            str_len: Some((*(*rv).value.str_).len as u64),
+            ..Ret::default()
         },
         IS_OBJECT if !(*rv).value.obj.is_null() => Ret {
             ok: true,
-            int: None,
             object: Some((*(*rv).value.obj).handle),
+            ..Ret::default()
         },
         _ => Ret {
             ok: true,

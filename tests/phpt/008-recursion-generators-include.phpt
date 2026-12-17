@@ -17,7 +17,7 @@ pp_rmdir($r['dir']);
 $r = pp_run(__DIR__ . '/fixtures/include.php');
 echo $r['out'];
 $p = pp_parse($r['files'][0]);
-// Includes are not recorded as frames (same on every PHP version): the
+// Executing an included file is not a frame (same on every PHP version): the
 // function defined in the included file is attributed to its caller.
 var_dump(count(array_filter(array_keys($p['fns']), function ($n) { return strpos($n, 'include') === 0; })));
 var_dump($p['fns']['from_include']['calls']);
