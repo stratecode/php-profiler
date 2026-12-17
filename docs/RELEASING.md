@@ -40,16 +40,26 @@ binaries attached to the GitHub release; otherwise it builds from source.
    ```
 6. The `Release binaries for PIE` workflow checks the tag matches
    `Cargo.toml`, builds one binary per PHP version / OS / arch and attaches
-   them to a **draft** release, named the way PIE expects, e.g.
-   `php_php_profiler-0.2.0_php8.3-x86_64-linux-glibc-nts.zip`.
+   them to a **draft** release, named the way PIE expects. The tag is used
+   verbatim in the name, so a `v` tag gives e.g.
+   `php_php_profiler-v0.2.0_php8.3-x86_64-linux-glibc-nts.zip` (PIE looks the
+   release up by the same tag, so both sides agree).
+   - glibc x86_64 and arm64 are built on Ubuntu 22.04 on purpose: binaries built
+     on 24.04 need glibc 2.39 and do not load on Debian 12 (`php:*-bookworm`).
+   - macOS arm64 is built on `macos-latest`.
+   - musl (Alpine) x86_64 and arm64 are built by the `musl` job inside
+     `rust:alpine` against the headers of `php:X.Y-cli-alpine`, smoke-tested in that
+     image and attached to the same draft release.
 7. Review the draft release assets and notes, then publish it.
 8. Packagist picks up the tag automatically. Verify on a clean machine:
    ```bash
-   docker run --rm -it php:8.3-cli bash
-   # inside: install PIE (see https://github.com/php/pie/blob/main/docs/usage.md)
+   docker run --rm -it php:8.3-cli-bookworm bash      # also try php:8.3-cli-alpine
+   # inside: install PIE (see the PIE docs), then:
    pie install stratecode/php-profiler
    php --ri php_profiler
    ```
+   If PIE does not find a binary it falls back to compiling from source, which
+   needs `cargo` and libclang; that is the symptom of a misnamed or missing asset.
 
 ## Pre-releases
 

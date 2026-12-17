@@ -33,7 +33,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+        # Linux is built on 22.04 (glibc 2.35) on purpose: a binary built on 24.04
+        # needs glibc 2.39 and does not load on Debian 12 (the php:*-bookworm images).
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
         php: ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"]
         ts: ["nts"]
     permissions:
@@ -68,3 +70,51 @@ jobs:
           release-tag: ${{ github.ref_name }}
           create-release: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Alpine/musl binaries (the official php:*-alpine images and stratecode/php).
+  # The bindings are generated on the runner from the target image's headers and
+  # the code is compiled inside rust:alpine (see bench/build-musl.sh).
+  musl:
+    needs: binaries
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        php: ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"]
+    permissions:
+      contents: write
+    steps:
+      # actions/checkout does not support SHA-256 repositories yet, so fetch manually.
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: Install libclang (for bindgen)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libclang-dev clang
+          libclang=$(ls /usr/lib/llvm-*/lib/libclang.so 2>/dev/null | sort -V | tail -1)
+          echo "LIBCLANG_PATH=$(dirname "$libclang")" >> "$GITHUB_ENV"
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Build for musl
+        run: PHP_IMAGE="php:${{ matrix.php }}-cli-alpine" bench/build-musl.sh "${{ matrix.php }}"
+      - name: Smoke test inside the Alpine image
+        run: |
+          docker run -v "$PWD/bench/.build/${{ matrix.php }}/php_profiler.so:/ext/php_profiler.so:ro" \
+            --entrypoint php "php:${{ matrix.php }}-cli-alpine" -d extension=/ext/php_profiler.so --ri php_profiler
+      - name: Package and attach to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          arch=$(uname -m); [ "$arch" = "aarch64" ] && arch=arm64
+          name="php_php_profiler-${TAG}_php${{ matrix.php }}-${arch}-linux-musl-nts.zip"
+          (cd "bench/.build/${{ matrix.php }}" && zip -j "$GITHUB_WORKSPACE/$name" php_profiler.so)
+          id=$(gh api "repos/${{ github.repository }}/releases" --paginate \
+                 --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          test -n "$id" || { echo "draft release for $TAG not found"; exit 1; }
+          gh api --method POST -H "Content-Type: application/zip" \
+            "https://uploads.github.com/repos/${{ github.repository }}/releases/$id/assets?name=$name" \
+            --input "$name"
