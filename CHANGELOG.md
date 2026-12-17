@@ -11,7 +11,12 @@ All notable changes to this project are documented here. Format based on
 - ZTS builds are part of the CI matrix; `bench/build-musl.sh` accepts `BUILDER` and `OUT_NAME` to build against glibc/ZTS images.
 - Triggers `cookie` and `query`: `php_profiler.trigger` accepts a comma-separated list; the secret in `PHP_PROFILER` (cookie or query parameter) is compared in constant time. Request data is read from `SG(request_info)` at RINIT.
 
+### Fixed
+- musl release jobs failed to find the generated bindings when cargo laid out build-script output differently; `bench/build-musl.sh` now searches for them.
+- Re-running the release workflow reuses and empties an existing draft instead of failing on duplicate asset names.
+
 ### Changed
+- README: platform compatibility table with what is verified and what is not.
 - Release workflow uses `php/pie-ext-binary-builder@0.0.4` (Node 24; 0.0.2 ran on the deprecated Node 20).
 
 ## [0.1.1] - 2026-12-17
