@@ -6,16 +6,20 @@
 //!
 //! See docs/adr/0003-hook-strategy.md.
 
+mod args;
+mod compile;
 #[cfg(any(php7, not(php_observer_internal)))]
 mod execute;
+mod gc;
 #[cfg(php_observer_api)]
 mod observer;
-mod pdo;
 
 use crate::collector::MemSample;
 use crate::ffi::*;
-use crate::profiler::PendingSql;
+use crate::io::{self, Bytes};
+use crate::profiler::{GcStatus, PendingIo, PendingSql, Snapshot};
 use crate::sql::{self, SqlKind};
+use crate::worker;
 use crate::{clock, profiler};
 
 const INTERNAL_FILE: &str = "";
@@ -26,6 +30,8 @@ pub fn install() {
     observer::install();
     #[cfg(any(php7, not(php_observer_internal)))]
     execute::install();
+    compile::install();
+    gc::install();
 }
 
 unsafe fn zstr(s: *const zend_string) -> Option<String> {
@@ -78,6 +84,29 @@ pub fn memory_real() -> (i64, i64) {
             zend_memory_usage(Truthy::truthy()) as i64,
             zend_memory_peak_usage(Truthy::truthy()) as i64,
         )
+    }
+}
+
+/// Engine counters of the cycle collector. Fields common to PHP 7.4 and 8.x.
+pub fn gc_status() -> GcStatus {
+    let mut st = zend_gc_status::default();
+    // SAFETY: `st` is a valid out-parameter.
+    unsafe { zend_gc_get_status(&mut st) };
+    GcStatus {
+        runs: u64::from(st.runs),
+        collected: u64::from(st.collected),
+    }
+}
+
+/// Measurements for the start or the end of a request.
+pub fn snapshot() -> Snapshot {
+    let (real_usage, real_peak) = memory_real();
+    Snapshot {
+        mem: memory_now(),
+        real_usage,
+        real_peak,
+        gc: gc_status(),
+        rss: worker::read_rss(),
     }
 }
 
@@ -134,11 +163,22 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
     // SQL data is read from the frame before taking the request borrow.
     let sql_kind = early_name.as_deref().and_then(sql::classify);
     let sql_text = match sql_kind {
-        Some(SqlKind::Query | SqlKind::Exec | SqlKind::Prepare) => pdo::first_string_arg(ex),
+        Some(SqlKind::Query | SqlKind::Exec | SqlKind::Prepare) => args::first_string_arg(ex),
         _ => None,
     };
     let stmt_handle = match sql_kind {
-        Some(SqlKind::Execute) => pdo::this_handle(ex),
+        Some(SqlKind::Execute) => args::this_handle(ex),
+        _ => None,
+    };
+    // File and stream functions are internal; a user function can never
+    // share the exact global name of one.
+    let io_op = if is_user_code(ty) {
+        None
+    } else {
+        early_name.as_deref().and_then(io::classify)
+    };
+    let io_path = match io_op {
+        Some(op) if op.path_arg => args::first_string_arg(ex),
         _ => None,
     };
 
@@ -175,8 +215,24 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
             _ => None,
         };
 
+        let io_call = match io_op {
+            Some(op) if req.settings.io_enabled => Some((name.clone(), op)),
+            _ => None,
+        };
+
         let id = req.collector.intern(&name, &file, decl_line);
         req.collector.enter(ex as usize, id, call_line, now, mem);
+
+        if let Some((function, op)) = io_call {
+            req.pending_io.push(PendingIo {
+                token: ex as usize,
+                function,
+                kind: op.kind,
+                path: io_path,
+                bytes: op.bytes,
+                start_ns: now,
+            });
+        }
 
         if let Some((kind, text, caller)) = sql_call {
             // A child frame spanning the whole call makes the SQL show up as
@@ -215,7 +271,7 @@ pub unsafe fn on_leave(ex: *mut zend_execute_data, retval: *const zval) {
             _ => None,
         };
         if let Some(p) = pending {
-            let ret = pdo::inspect_return(retval);
+            let ret = args::inspect_return(retval);
             if ret.ok {
                 if let (SqlKind::Query | SqlKind::Prepare, Some(h)) = (p.kind, ret.object) {
                     req.statements.insert(h, p.sql.clone());
@@ -234,6 +290,26 @@ pub unsafe fn on_leave(ex: *mut zend_execute_data, retval: *const zval) {
                 caller: p.caller,
                 call_line: p.call_line,
             });
+        }
+        let pending_io = match req.pending_io.last() {
+            Some(p) if p.token == ex as usize => req.pending_io.pop(),
+            _ => None,
+        };
+        if let Some(p) = pending_io {
+            let ret = args::inspect_return(retval);
+            let bytes = match p.bytes {
+                Bytes::None => 0,
+                Bytes::StringLen => ret.str_len.unwrap_or(0),
+                Bytes::Int => u64::try_from(ret.int.unwrap_or(0)).unwrap_or(0),
+            };
+            req.io.record(
+                &p.function,
+                p.kind,
+                p.path.as_deref(),
+                now.saturating_sub(p.start_ns),
+                bytes,
+                ret.ok,
+            );
         }
         req.collector.leave(ex as usize, now, mem);
     });

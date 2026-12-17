@@ -75,6 +75,7 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     sql: *const c_char,
     sql_literals: *const c_char,
     sql_repeat_threshold: *const c_char,
+    io: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -83,12 +84,14 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
         );
         let env = std::env::var("PHP_PROFILER_TRIGGER").ok();
         if trigger.fires(env.as_deref()) {
-            profiler::start_request(config::parse_settings(
+            let settings = config::parse_settings(
                 config::cstr(output_dir).as_deref(),
                 config::cstr(sql).as_deref(),
                 config::cstr(sql_literals).as_deref(),
                 config::cstr(sql_repeat_threshold).as_deref(),
-            ));
+                config::cstr(io).as_deref(),
+            );
+            profiler::start_request(settings, hooks::snapshot());
         }
     }
     SUCCESS
@@ -98,7 +101,7 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
 #[no_mangle]
 pub extern "C" fn php_profiler_rs_rshutdown(_type: c_int, _module_number: c_int) -> c_int {
     if profiler::is_active() {
-        match profiler::end_request(hooks::memory_now()) {
+        match profiler::end_request(hooks::snapshot()) {
             Ok(_) => {}
             Err(e) => eprintln!("php_profiler: {e}"),
         }
