@@ -23,7 +23,7 @@ unsafe extern "C" fn execute_ex_hook(ex: *mut zend_execute_data) {
         Some(prev) => prev(ex),
         None => execute_ex(ex),
     }
-    on_leave(ex);
+    on_leave(ex, std::ptr::null());
 }
 
 #[cfg(not(php_observer_internal))]
@@ -33,7 +33,7 @@ unsafe extern "C" fn execute_internal_hook(ex: *mut zend_execute_data, rv: *mut 
         Some(prev) => prev(ex, rv),
         None => execute_internal(ex, rv),
     }
-    on_leave(ex);
+    on_leave(ex, rv);
 }
 
 pub fn install() {

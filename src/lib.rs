@@ -12,6 +12,7 @@ pub mod export;
 pub mod ffi;
 pub mod hooks;
 pub mod profiler;
+pub mod sql;
 
 use std::ffi::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +70,9 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     trigger_mode: *const c_char,
     trigger_value: *const c_char,
     output_dir: *const c_char,
+    sql: *const c_char,
+    sql_literals: *const c_char,
+    sql_repeat_threshold: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -77,7 +81,12 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
         );
         let env = std::env::var("PHP_PROFILER_TRIGGER").ok();
         if trigger.fires(env.as_deref()) {
-            profiler::start_request(&config::cstr(output_dir).unwrap_or_default());
+            profiler::start_request(config::parse_settings(
+                config::cstr(output_dir).as_deref(),
+                config::cstr(sql).as_deref(),
+                config::cstr(sql_literals).as_deref(),
+                config::cstr(sql_repeat_threshold).as_deref(),
+            ));
         }
     }
     SUCCESS

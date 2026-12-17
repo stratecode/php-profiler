@@ -2,6 +2,7 @@
 //! (`INI_STR`) and passed down as C strings, which sidesteps the per-version
 //! signature differences of `zend_ini_string`.
 
+use crate::profiler::Settings;
 use std::ffi::{c_char, CStr};
 
 /// # Safety
@@ -46,6 +47,33 @@ impl Trigger {
     }
 }
 
+/// Builds the per-request settings from raw INI strings. Invalid values fall
+/// back to safe defaults (literals redacted, threshold 5).
+pub fn parse_settings(
+    output_dir: Option<&str>,
+    sql: Option<&str>,
+    sql_literals: Option<&str>,
+    repeat_threshold: Option<&str>,
+) -> Settings {
+    let d = Settings::default();
+    Settings {
+        output_dir: match output_dir.map(str::trim) {
+            Some(p) if !p.is_empty() => p.to_owned(),
+            _ => d.output_dir,
+        },
+        sql_enabled: sql.map_or(d.sql_enabled, |v| parse_bool(Some(v))),
+        keep_literals: matches!(
+            sql_literals
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("keep")
+        ),
+        repeat_threshold: repeat_threshold
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(d.repeat_threshold),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +104,32 @@ mod tests {
         let t = parse_trigger(Some("env"), Some(""));
         assert!(!t.fires(Some("")));
         assert!(!t.fires(None));
+    }
+
+    #[test]
+    fn settings_defaults_are_safe() {
+        let s = parse_settings(None, None, None, None);
+        assert_eq!(s, Settings::default());
+        assert!(!s.keep_literals && s.sql_enabled);
+        // Anything other than an explicit "keep" redacts.
+        assert!(!parse_settings(None, None, Some("full"), None).keep_literals);
+        assert!(!parse_settings(None, None, Some(""), None).keep_literals);
+        assert!(parse_settings(None, None, Some(" KEEP "), None).keep_literals);
+    }
+
+    #[test]
+    fn settings_parsing() {
+        let s = parse_settings(Some(" /var/prof "), Some("0"), None, Some("12"));
+        assert_eq!(s.output_dir, "/var/prof");
+        assert!(!s.sql_enabled);
+        assert_eq!(s.repeat_threshold, 12);
+        assert_eq!(
+            parse_settings(Some(""), None, None, Some("abc")).repeat_threshold,
+            5
+        );
+        assert_eq!(
+            parse_settings(Some(""), None, None, None).output_dir,
+            "/tmp"
+        );
     }
 }

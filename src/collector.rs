@@ -103,6 +103,11 @@ impl Collector {
         self.stack.len()
     }
 
+    /// Function currently executing (top of the shadow stack).
+    pub fn current_func(&self) -> Option<FuncId> {
+        self.stack.last().map(|f| f.func)
+    }
+
     /// Records the start of a call. `call_line` is the line in the caller
     /// that made the call (0 if unknown).
     pub fn enter(&mut self, token: usize, func: FuncId, call_line: u32, now_ns: u64, mem: i64) {
