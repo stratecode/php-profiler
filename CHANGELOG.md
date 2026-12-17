@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-17
+
 ### Added
 - Phase 4: speedscope export (`php_profiler.speedscope`), per-function cache that roughly halves call overhead, benchmark scripts and results for the Alpine images, overhead guard in CI.
 - `build.rs` accepts pre-generated bindings (`PHP_PROFILER_BINDINGS`, `PHP_PROFILER_VERNUM`) for builds without libclang.

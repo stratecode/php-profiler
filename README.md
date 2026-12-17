@@ -5,7 +5,7 @@ application to show **where time, memory, SQL and disk I/O go**, function by
 function, in the spirit of the Xdebug profiler, but standalone, MIT-licensed
 and designed to be cheap enough to eventually run in production.
 
-> **Status: pre-alpha (0.1.0-dev).** Implemented: call tree with wall time and
+> **Status: pre-alpha (0.1.0).** Implemented: call tree with wall time and
 > memory per function (cachegrind), and PDO SQL capture with repeated-query
 > detection. Memory analysis and I/O come next. See the [roadmap](docs/ROADMAP.md).
 

@@ -76,7 +76,7 @@ Goal: trustworthy, installable releases.
 - [x] Per-function name cache (overhead of call-heavy code roughly halved)
 - [x] speedscope exporter (flame graphs), opt-in with `php_profiler.speedscope=1` (ADR 0008)
 - [x] Build for Alpine/musl (`bench/build-musl.sh`, bindings can be pre-generated)
-- [ ] Release pipeline: prebuilt binaries for the full matrix
+- [ ] Release pipeline (glibc and musl on x86_64/arm64, macOS arm64 are wired; ZTS, Intel macOS and the first real tag are open): prebuilt binaries for the full matrix
   (PHP x NTS/ZTS x x86_64/arm64 x glibc/musl x Linux/macOS) attached to GitHub
   releases with PIE naming; package published on Packagist
 
