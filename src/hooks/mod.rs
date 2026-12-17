@@ -28,6 +28,8 @@ const INTERNAL_FILE: &str = "";
 pub fn install() {
     #[cfg(php_observer_api)]
     observer::install();
+    #[cfg(php_has_fibers)]
+    observer::install_fibers();
     #[cfg(any(php7, not(php_observer_internal)))]
     execute::install();
     compile::install();

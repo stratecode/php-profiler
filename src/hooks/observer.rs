@@ -24,3 +24,18 @@ pub fn install() {
     // SAFETY: must run during MINIT, which is where this is called from.
     unsafe { zend_observer_fcall_register(Some(init)) };
 }
+
+/// Fiber switches (PHP 8.1+): every fiber gets its own shadow call stack.
+#[cfg(php_has_fibers)]
+unsafe extern "C" fn fiber_switch(from: *mut zend_fiber_context, to: *mut zend_fiber_context) {
+    let now = crate::clock::now_ns();
+    crate::profiler::with_request(|r| {
+        r.collector.switch_fiber(from as usize, to as usize, now);
+    });
+}
+
+#[cfg(php_has_fibers)]
+pub fn install_fibers() {
+    // SAFETY: must run during MINIT, which is where this is called from.
+    unsafe { zend_observer_fiber_switch_register(Some(fiber_switch)) };
+}

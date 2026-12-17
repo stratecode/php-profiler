@@ -79,8 +79,12 @@ OPcache, APM agents) because handlers are chained by the engine.
   inclusive/exclusive memory delta, max peak.
 - A per-request shadow stack tracks open frames. Unwinding on exceptions and
   `exit()` pops frames until the stack is consistent.
-- All state is per request and freed at RSHUTDOWN (NTS: process-global
-  `thread_local!`/static; ZTS will require module globals).
+- All state is per request and freed at RSHUTDOWN. It lives in `thread_local!`, so a ZTS
+  thread serving one request at a time has its own state; the engine globals are never read
+  from Rust (only through engine functions), which is why no TSRM cache is needed.
+- Fibers (8.1+): the observer's fiber-switch handler parks the running shadow stack and restores
+  the one of the target context. Suspended time is removed from the frames of the fiber, and the time
+  a fiber ran is charged as child time of the frame that resumed it (`Fiber::start`/`resume`).
 
 ## Configuration (INI)
 
