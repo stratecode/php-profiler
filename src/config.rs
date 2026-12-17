@@ -22,29 +22,111 @@ pub fn parse_bool(v: Option<&str>) -> bool {
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Trigger {
+/// Name of the cookie and of the query parameter that carry the secret.
+pub const TRIGGER_KEY: &str = "PHP_PROFILER";
+
+/// Which request signals may start profiling. All of them except `always`
+/// need a non-empty secret (`php_profiler.trigger_value`).
+#[derive(Debug, PartialEq, Eq, Default)]
+pub struct Trigger {
     /// Profile every request.
-    Always,
-    /// Profile only if env var `PHP_PROFILER_TRIGGER` equals the configured value.
-    Env(String),
+    pub always: bool,
+    /// Env var `PHP_PROFILER_TRIGGER` equals the secret (CLI, workers).
+    pub env: bool,
+    /// Cookie `PHP_PROFILER` equals the secret.
+    pub cookie: bool,
+    /// Query parameter `PHP_PROFILER` equals the secret.
+    pub query: bool,
+    pub secret: String,
 }
 
+/// `mode` is a comma-separated list of `always`, `env`, `cookie` and `query`.
+/// Unknown or missing modes fall back to `always` (the historic default).
 pub fn parse_trigger(mode: Option<&str>, value: Option<&str>) -> Trigger {
-    match mode.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("env") => Trigger::Env(value.unwrap_or("").to_owned()),
-        _ => Trigger::Always,
+    let mut t = Trigger {
+        secret: value.unwrap_or("").to_owned(),
+        ..Trigger::default()
+    };
+    let mut any = false;
+    for m in mode.unwrap_or("").split(',') {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "env" => t.env = true,
+            "cookie" => t.cookie = true,
+            "query" => t.query = true,
+            "always" => t.always = true,
+            _ => continue,
+        }
+        any = true;
     }
+    if !any {
+        t.always = true;
+    }
+    t
+}
+
+/// Raw request data available at RINIT. All fields are optional.
+#[derive(Default, Clone, Copy)]
+pub struct RequestInput<'a> {
+    pub env: Option<&'a str>,
+    /// Raw `Cookie:` header value.
+    pub cookie: Option<&'a str>,
+    /// Raw query string, without the leading `?`.
+    pub query: Option<&'a str>,
 }
 
 impl Trigger {
-    pub fn fires(&self, env_value: Option<&str>) -> bool {
-        match self {
-            Trigger::Always => true,
-            // An empty secret must never match: it would profile everything.
-            Trigger::Env(secret) => !secret.is_empty() && env_value == Some(secret.as_str()),
+    pub fn fires(&self, input: &RequestInput) -> bool {
+        if self.always {
+            return true;
         }
+        // An empty secret must never match: it would profile everything.
+        if self.secret.is_empty() {
+            return false;
+        }
+        let s = self.secret.as_bytes();
+        (self.env && input.env.is_some_and(|v| ct_eq(v.as_bytes(), s)))
+            || (self.cookie && input.cookie.is_some_and(|c| pair_matches(c, ';', s)))
+            || (self.query && input.query.is_some_and(|q| pair_matches(q, '&', s)))
     }
+}
+
+/// Constant-time comparison, so a remote caller cannot learn the secret
+/// byte by byte from response timing.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    out
+}
+
+/// Looks for `PHP_PROFILER=<secret>` among `sep`-separated `k=v` pairs.
+fn pair_matches(raw: &str, sep: char, secret: &[u8]) -> bool {
+    raw.split(sep).any(|pair| {
+        let pair = pair.trim();
+        match pair.split_once('=') {
+            Some((k, v)) => k == TRIGGER_KEY && ct_eq(&percent_decode(v), secret),
+            None => false,
+        }
+    })
 }
 
 /// Builds the per-request settings from raw INI strings. Invalid values fall
@@ -95,19 +177,61 @@ mod tests {
 
     #[test]
     fn trigger_modes() {
-        assert_eq!(parse_trigger(None, None), Trigger::Always);
-        assert_eq!(parse_trigger(Some("always"), Some("x")), Trigger::Always);
+        assert!(parse_trigger(None, None).always);
+        assert!(parse_trigger(Some("bogus"), Some("x")).always);
+        assert!(parse_trigger(Some("always"), Some("x")).always);
         let t = parse_trigger(Some("ENV"), Some("s3cret"));
-        assert!(t.fires(Some("s3cret")));
-        assert!(!t.fires(Some("other")));
-        assert!(!t.fires(None));
+        assert!(!t.always && t.env && !t.cookie && !t.query);
+        let env = |v| RequestInput {
+            env: v,
+            ..Default::default()
+        };
+        assert!(t.fires(&env(Some("s3cret"))));
+        assert!(!t.fires(&env(Some("other"))));
+        assert!(!t.fires(&env(None)));
+        // an empty secret never fires
+        let t = parse_trigger(Some("env,cookie,query"), Some(""));
+        assert!(!t.fires(&env(Some(""))));
+    }
+
+    #[test]
+    fn cookie_and_query_triggers() {
+        let t = parse_trigger(Some("cookie, query"), Some("s3 cret"));
+        assert!(t.cookie && t.query && !t.env && !t.always);
+        let c = |v| RequestInput {
+            cookie: Some(v),
+            ..Default::default()
+        };
+        let q = |v| RequestInput {
+            query: Some(v),
+            ..Default::default()
+        };
+        assert!(t.fires(&c("a=1; PHP_PROFILER=s3%20cret; b=2")));
+        assert!(t.fires(&c("PHP_PROFILER=s3+cret")));
+        assert!(!t.fires(&c("PHP_PROFILER=s3cret")));
+        assert!(!t.fires(&c("XPHP_PROFILER=s3 cret")));
+        assert!(!t.fires(&c("PHP_PROFILER=")));
+        assert!(t.fires(&q("x=1&PHP_PROFILER=s3%20cret&y=2")));
+        assert!(!t.fires(&q("x=PHP_PROFILER=s3 cret")));
+        assert!(!t.fires(&q("PHP_PROFILER=s3 cre")));
+        // cookie secrets are not accepted in the query when only cookie is enabled
+        let only_cookie = parse_trigger(Some("cookie"), Some("k"));
+        assert!(!only_cookie.fires(&q("PHP_PROFILER=k")));
+        assert!(only_cookie.fires(&c("PHP_PROFILER=k")));
+        // truncated escapes do not panic
+        assert!(!t.fires(&c("PHP_PROFILER=%")));
+        assert!(!t.fires(&c("PHP_PROFILER=%2")));
     }
 
     #[test]
     fn empty_secret_never_fires() {
         let t = parse_trigger(Some("env"), Some(""));
-        assert!(!t.fires(Some("")));
-        assert!(!t.fires(None));
+        let env = |v| RequestInput {
+            env: v,
+            ..Default::default()
+        };
+        assert!(!t.fires(&env(Some(""))));
+        assert!(!t.fires(&env(None)));
     }
 
     #[test]

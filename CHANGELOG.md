@@ -6,6 +6,12 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Added
+- Triggers `cookie` and `query`: `php_profiler.trigger` accepts a comma-separated list; the secret in `PHP_PROFILER` (cookie or query parameter) is compared in constant time. Request data is read from `SG(request_info)` at RINIT.
+
+### Changed
+- Release workflow uses `php/pie-ext-binary-builder@0.0.4` (Node 24; 0.0.2 ran on the deprecated Node 20).
+
 ## [0.1.1] - 2026-12-17
 
 ### Fixed

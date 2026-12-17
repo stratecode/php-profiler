@@ -12,7 +12,8 @@ int php_profiler_rs_rinit(int type, int module_number, const char *trigger,
                           const char *trigger_value, const char *output_dir,
                           const char *sql, const char *sql_literals,
                           const char *sql_repeat_threshold, const char *io,
-                          const char *speedscope);
+                          const char *speedscope, const char *cookie,
+                          const char *query);
 int php_profiler_rs_rshutdown(int type, int module_number);
 void php_profiler_rs_minfo(zend_module_entry *zend_module);
 

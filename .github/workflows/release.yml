@@ -106,7 +106,7 @@ jobs:
           echo "Using $libclang"
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Build and upload to the draft release
-        uses: php/pie-ext-binary-builder@0.0.2
+        uses: php/pie-ext-binary-builder@0.0.4
         with:
           release-tag: ${{ needs.check-version.outputs.tag }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
