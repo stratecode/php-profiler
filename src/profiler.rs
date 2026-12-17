@@ -3,7 +3,7 @@
 
 use crate::clock;
 use crate::collector::{Collector, MemSample};
-use crate::export::{cachegrind, json};
+use crate::export::{cachegrind, json, speedscope};
 use crate::io::{IoCollector, IoKind};
 use crate::sql::{SqlCollector, SqlKind};
 use crate::worker;
@@ -20,6 +20,7 @@ pub struct Settings {
     pub keep_literals: bool,
     pub repeat_threshold: u32,
     pub io_enabled: bool,
+    pub speedscope: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +31,7 @@ impl Default for Settings {
             keep_literals: false,
             repeat_threshold: 5,
             io_enabled: true,
+            speedscope: false,
         }
     }
 }
@@ -131,6 +133,7 @@ pub struct Written {
     pub sql: Option<PathBuf>,
     pub io: Option<PathBuf>,
     pub memory: PathBuf,
+    pub speedscope: Option<PathBuf>,
 }
 
 /// Stops collecting, closes open frames and writes the profile.
@@ -176,6 +179,15 @@ pub fn end_request(end: Snapshot) -> Result<Option<Written>, String> {
         Some(p)
     };
 
+    let ss_path = if req.settings.speedscope {
+        let p = dir.join(format!("speedscope.{stem}.json"));
+        std::fs::write(&p, speedscope::render(&req.collector, &cmd, version))
+            .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        Some(p)
+    } else {
+        None
+    };
+
     let report = json::MemoryReport {
         start: req.start,
         end,
@@ -195,6 +207,7 @@ pub fn end_request(end: Snapshot) -> Result<Option<Written>, String> {
         sql: sql_path,
         io: io_path,
         memory: mem_path,
+        speedscope: ss_path,
     }))
 }
 
