@@ -14,7 +14,13 @@ jobs:
   check-version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout does not support SHA-256 repositories yet, so fetch manually.
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
       - name: Tag must match Cargo.toml version
         run: |
           cargo_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -33,7 +39,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout does not support SHA-256 repositories yet, so fetch manually.
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
