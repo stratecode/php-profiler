@@ -74,25 +74,7 @@ pub struct CachedFunc {
     pub io: Option<crate::io::IoOp>,
 }
 
-/// Hasher for pointer-sized keys: the default SipHash is needlessly slow here.
-#[derive(Default)]
-pub struct PtrHasher(u64);
-
-impl std::hash::Hasher for PtrHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-    }
-    fn write_usize(&mut self, n: usize) {
-        self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-}
-
-pub type FuncCache = HashMap<usize, CachedFunc, std::hash::BuildHasherDefault<PtrHasher>>;
+pub type FuncCache = crate::hash::FastMap<usize, CachedFunc>;
 
 /// GC counters of the engine (`zend_gc_get_status`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

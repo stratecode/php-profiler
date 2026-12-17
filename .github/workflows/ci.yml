@@ -80,3 +80,9 @@ jobs:
         run: php -d extension="$PWD/modules/php_profiler.so" --ri php_profiler
       - name: phpt tests
         run: make test TESTS="--show-diff tests/phpt" NO_INTERACTION=1 REPORT_EXIT_STATUS=1
+      - name: Overhead guard (call-heavy workload must stay under 5x baseline)
+        run: |
+          base=$(php bench/time.php 9 bench/workloads/calls.php)
+          prof=$(php bench/time.php 9 -d extension="$PWD/modules/php_profiler.so" -d php_profiler.enable=1 -d php_profiler.output_dir=/tmp bench/workloads/calls.php)
+          echo "baseline ${base} ms, php_profiler ${prof} ms"
+          awk -v b="$base" -v p="$prof" 'BEGIN { if (p > b * 5) { print "overhead regression: more than 5x"; exit 1 } }'

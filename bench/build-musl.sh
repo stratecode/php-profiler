@@ -24,7 +24,7 @@ VERNUM=$(sh "$W/php-config" --vernum)
 PHP_CONFIG="$W/php-config" CARGO_TARGET_DIR="$W/target-host" cargo build --release --lib --manifest-path "$ROOT/Cargo.toml"
 cp "$(ls "$W"/target-host/release/build/php_profiler-*/out/zend_bindings.rs | head -1)" "$W/bindings.rs"
 mkdir -p "$W/src"
-(cd "$ROOT" && git ls-files -z | xargs -0 -I{} cp --parents {} "$W/src/")
+(cd "$ROOT" && git ls-files -z --cached --others --exclude-standard | xargs -0 -I{} cp --parents {} "$W/src/")
 rm -f "$W/src/rust-toolchain.toml"
 (cd "$ROOT" && cargo vendor "$W/vendor" >/dev/null)
 mkdir -p "$W/src/.cargo"

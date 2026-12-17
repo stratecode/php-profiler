@@ -10,6 +10,7 @@ pub mod collector;
 pub mod config;
 pub mod export;
 pub mod ffi;
+pub mod hash;
 pub mod hooks;
 pub mod io;
 pub mod profiler;

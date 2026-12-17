@@ -7,6 +7,8 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- Phase 4: speedscope export (`php_profiler.speedscope`), per-function cache that roughly halves call overhead, benchmark scripts and results for the Alpine images, overhead guard in CI.
+- `build.rs` accepts pre-generated bindings (`PHP_PROFILER_BINDINGS`, `PHP_PROFILER_VERNUM`) for builds without libclang.
 - Phase 3: per-function peak memory, `compile: PATH` frames for includes, GC runs/collected/time, file and stream I/O (`io.*.json`), request memory report with worker RSS trend (`memory.*.json`).
 - INI: `php_profiler.io`.
 - Phase 2: PDO SQL capture (`query`, `exec`, `prepare`, `execute`) with literal redaction, per-call-site repeated-query detection, SQL nodes in the cachegrind output and a `sql.*.json` summary.
