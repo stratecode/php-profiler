@@ -5,8 +5,9 @@ application to show **where time, memory, SQL and disk I/O go**, function by
 function, in the spirit of the Xdebug profiler, but standalone, MIT-licensed
 and designed to be cheap enough to eventually run in production.
 
-> **Status: pre-alpha (0.1.0-dev).** The extension builds and loads on PHP
-> 7.4 to 8.4 but does not profile anything yet. See the [roadmap](docs/ROADMAP.md).
+> **Status: pre-alpha (0.1.0-dev).** Implemented: call tree with wall time and
+> memory per function (cachegrind), and PDO SQL capture with repeated-query
+> detection. Memory analysis and I/O come next. See the [roadmap](docs/ROADMAP.md).
 
 ## Goals
 
@@ -64,8 +65,50 @@ to both `phpize` and `./configure`.
 
 ## Usage
 
-Not available yet. The planned interface (INI settings, output directory,
-per-request triggers) is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+```bash
+# Profile one CLI run
+php -d extension=php_profiler \
+    -d php_profiler.enable=1 \
+    -d php_profiler.output_dir=/tmp/profiles \
+    script.php
+
+# Open the result
+qcachegrind /tmp/profiles/cachegrind.out.script.php.*      # or KCachegrind / Webgrind
+gprof2dot -f callgrind /tmp/profiles/cachegrind.out.* | dot -Tsvg -o profile.svg
+```
+
+For FPM, put the settings in the pool's `php.ini`/`conf.d` file. To profile only
+selected requests set `php_profiler.trigger=env` and `php_profiler.trigger_value=<secret>`,
+then start the process with `PHP_PROFILER_TRIGGER=<secret>`.
+
+| INI setting | Default | Meaning |
+|---|---|---|
+| `php_profiler.enable` | `0` | Master switch, set at startup. `0` installs no hooks (no overhead) |
+| `php_profiler.output_dir` | `/tmp` | Where profiles are written |
+| `php_profiler.trigger` | `always` | `always` or `env` |
+| `php_profiler.trigger_value` | empty | Secret for the `env` trigger |
+| `php_profiler.sql` | `1` | Capture PDO SQL calls |
+| `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
+| `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
+
+### SQL
+
+Every `PDO::query`, `exec`, `prepare` and `PDOStatement::execute` is recorded, whatever
+framework or ORM issued it. Next to the cachegrind file you get
+`sql.<script>.<pid>.<seq>.json`:
+
+```json
+{"kind": "query", "sql": "SELECT name FROM users WHERE id = ?", "count": 3,
+ "total_ns": 18302, "rows": null, "repeated": false,
+ "callers": [{"function": "load_users", "line": 6, "count": 3}]}
+```
+
+`repeated: true` means that one call site ran the query at least
+`sql_repeat_threshold` times, which is the usual signature of an N+1 problem. In the
+cachegrind file each query is a node (`SQL: ...`) under the PDO method that ran it.
+Literals are replaced with `?` and bound parameter values are never recorded.
+
+Do not point `output_dir` at a web-accessible directory: profiles contain file paths and SQL.
 
 ## How it works (short version)
 

@@ -13,42 +13,50 @@ criteria are verified by automated tests.
 - [x] `composer.json` for PIE
 - [x] CI building and testing on PHP 7.4 to 8.4
 
-## Phase 1: Call tree profiler
+## Phase 1: Call tree profiler (done)
 
 Goal: a correct call tree with wall time and memory, exported as cachegrind.
 
-- Version-specific hook layer behind one Rust trait:
-  - PHP 8.0+: Zend Observer API (`zend_observer_fcall_register`)
-  - PHP 7.4: `zend_execute_ex` / `zend_execute_internal` overrides
-- Per-call data: function name (class::method), file, line, inclusive and
-  exclusive wall time (monotonic clock), memory delta, peak memory
-- Aggregation by call path (caller -> callee) to bound memory usage
-- INI settings: `php_profiler.enable`, `php_profiler.output_dir`,
-  `php_profiler.trigger` (always / env var / cookie / query param)
-- Exporter: cachegrind format, one file per request
-- Handling of exceptions, generators and `exit()` so the tree never corrupts
+- [x] Version-specific hook layer:
+  - PHP 8.0+: Zend Observer API
+  - PHP 7.4: `zend_execute_ex` override; `zend_execute_internal` override on 7.4, 8.0 and 8.1
+- [x] Per-call data: function name (`Class::method`), file, declaration line, call-site line, inclusive and exclusive wall time (monotonic clock), memory delta
+- [x] Aggregation by call path edge (caller, callee, call line) to bound memory usage
+- [x] INI settings: `php_profiler.enable` (system), `php_profiler.output_dir`, `php_profiler.trigger` (`always` | `env`), `php_profiler.trigger_value`
+- [x] Exporter: cachegrind format, one file per request
+- [x] Exceptions, generators, recursion and `exit()` keep the tree consistent
+- [x] Validated with an independent cachegrind parser (gprof2dot) and unit + phpt tests on 7.4 to 8.4
 
-Acceptance: phpt fixtures with known call trees produce the expected
-cachegrind output on every PHP version; file opens in QCachegrind.
+Scope changes decided while implementing (see ADR 0004 and 0005):
 
-## Phase 2: SQL through PDO
+- Includes/requires are not recorded as frames on any version (the Observer API does not report them); hooking `zend_include_or_eval` moves to phase 3, together with I/O.
+- Triggers `cookie` and `query` are deferred: request globals are not available at RINIT. They need a post-request-startup hook and move to a later phase.
+- Peak memory per function moves to phase 3 (phase 1 records net memory change).
+
+## Phase 2: SQL through PDO (done)
 
 Goal: see every query in context.
 
-- Wrap `PDO::query`, `PDO::exec`, `PDO::prepare` and `PDOStatement::execute`
-- Record SQL text, bound parameters (optionally redacted), duration, row count,
-  driver, and the call-tree node that triggered it
-- N+1 detection: same normalized query executed repeatedly from the same call site
-- Export: SQL as call-tree nodes in cachegrind plus a JSON summary per request
+- [x] Capture `PDO::query`, `PDO::exec`, `PDO::prepare` and `PDOStatement::execute` (any driver, any ORM)
+- [x] Record normalised SQL, duration, error flag, the function and line that made the call; `execute()` is mapped to its `prepare()` SQL
+- [x] Rows affected for `exec()`
+- [x] Repeated-query detection: the same query from the same call site at least N times (`php_profiler.sql_repeat_threshold`, default 5), the signature of an N+1
+- [x] Export: SQL calls as child nodes of the PDO method in cachegrind, plus `sql.<script>.<pid>.<seq>.json`
+- [x] Literals redacted by default; bound parameter values are never captured
+- [x] phpt tests against SQLite (no external services) on 7.4 to 8.4
 
-Acceptance: phpt tests against SQLite (no external services) covering
-prepared and unprepared statements, errors and N+1 detection.
+Scope decisions (ADR 0006):
+
+- Bound parameter values are not captured at all (safest default). Capturing them under an explicit opt-in is a later item.
+- Row counts for `query()`/`execute()` need `PDOStatement::rowCount()`, which would mean calling PHP from inside a hook; only `exec()` reports rows for now.
+- Prepared statements created through other paths (e.g. `PDO::connect()` subclasses overriding `prepare` natively) are reported as `<unknown statement>` on `execute()` if their `prepare()` was not observed.
 
 ## Phase 3: Memory and I/O
 
 Goal: find memory holes and disk-heavy code.
 
-- Per-function memory deltas and peaks (already collected) surfaced as their own metric
+- Per-function memory peaks (phase 1 records the net change) as their own metric
+- Record `include`/`require`/`eval` as frames by hooking `zend_include_or_eval`
 - GC runs, collected cycles and time spent in GC
 - Cross-request memory growth per FPM worker (leak detection)
 - File/stream I/O: wrap `fopen`, `fread`, `fwrite`, `file_get_contents`,

@@ -7,6 +7,11 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- Phase 2: PDO SQL capture (`query`, `exec`, `prepare`, `execute`) with literal redaction, per-call-site repeated-query detection, SQL nodes in the cachegrind output and a `sql.*.json` summary.
+- INI: `php_profiler.sql`, `php_profiler.sql_literals`, `php_profiler.sql_repeat_threshold`.
 - Project skeleton: Rust core with bindgen bindings, thin C shim, phpize build integration.
 - Module loads on PHP 7.4 to 8.4 and shows its version in `phpinfo()`.
 - `composer.json` for PIE, CI matrix, documentation, roadmap and ADRs.
+- Phase 1: call tree profiler. Wall time and net memory per function, aggregated by call edge; Observer API hooks (PHP 8.0+), `zend_execute_ex`/`zend_execute_internal` hooks (7.4, 8.0, 8.1).
+- cachegrind exporter, one file per request.
+- INI: `php_profiler.enable`, `output_dir`, `trigger` (`always`|`env`), `trigger_value`.

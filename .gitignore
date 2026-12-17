@@ -42,7 +42,7 @@ tests/**/*.diff
 tests/**/*.exp
 tests/**/*.log
 tests/**/*.out
-tests/**/*.php
+tests/phpt/[0-9][0-9][0-9]-*.php
 tests/**/*.sh
 tests/**/*.mem
 

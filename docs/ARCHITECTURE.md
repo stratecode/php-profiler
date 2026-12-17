@@ -28,9 +28,11 @@
 |---|---|
 | `src/lib.rs` | `extern "C"` lifecycle entry points called by the shim |
 | `src/ffi/` | bindgen bindings (`wrapper.h` lists the headers). The only place raw Zend types live |
-| `src/hooks/` *(phase 1)* | `Hooks` trait plus `observer.rs` (8.0+) and `execute_ex.rs` (7.4) |
-| `src/collector/` *(phase 1)* | call-tree aggregation, request state |
-| `src/export/` *(phase 1)* | output writers |
+| `src/hooks/` | `observer.rs` (8.0+), `execute.rs` (`zend_execute_ex` on 7.x, `zend_execute_internal` where needed), shared enter/leave logic in `mod.rs` |
+| `src/collector.rs` | call-tree aggregation. Pure Rust, no Zend types |
+| `src/profiler.rs` | per-request state and profile writing |
+| `src/export/` | output writers (`cachegrind.rs`) |
+| `src/config.rs` | interpretation of INI strings |
 | `ext/` | C shim and header |
 | `build.rs` | runs `php-config`, generates bindings, emits `cfg` flags |
 | `config.m4`, `Makefile.frag` | phpize integration: `make` runs `cargo build`, then links |
@@ -69,7 +71,7 @@ profiler and is the same technique XHProf/Tideways use. On 8.0+ the
 Observer API avoids that cost and coexists with other extensions (Xdebug,
 OPcache, APM agents) because handlers are chained by the engine.
 
-## Data model (phase 1)
+## Data model
 
 - Calls are aggregated by **call path edge** (caller function -> callee
   function) rather than stored individually, which bounds memory regardless of
@@ -80,16 +82,63 @@ OPcache, APM agents) because handlers are chained by the engine.
 - All state is per request and freed at RSHUTDOWN (NTS: process-global
   `thread_local!`/static; ZTS will require module globals).
 
-## Configuration (planned INI)
+## Configuration (INI)
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `php_profiler.enable` | `0` | Master switch |
-| `php_profiler.trigger` | `always` | `always`, `env`, `cookie`, `query` |
-| `php_profiler.trigger_value` | `""` | Secret value required by the trigger |
-| `php_profiler.output_dir` | `/tmp` | Where profiles are written |
-| `php_profiler.output_format` | `cachegrind` | `cachegrind`, `speedscope`, `json` |
-| `php_profiler.sql_params` | `redact` | `off`, `redact`, `full` |
+| Setting | Default | Changeable | Meaning |
+|---|---|---|---|
+| `php_profiler.enable` | `0` | `php.ini` / `-d` only | Master switch. When `0`, **no hook is installed**: zero overhead |
+| `php_profiler.output_dir` | `/tmp` | anywhere | Directory for profiles (created if missing) |
+| `php_profiler.trigger` | `always` | anywhere | `always`: every request. `env`: only if env var `PHP_PROFILER_TRIGGER` equals `trigger_value` |
+| `php_profiler.trigger_value` | empty | anywhere | Secret for `env`. An empty secret never matches |
+| `php_profiler.sql` | `1` | anywhere | Capture PDO SQL calls |
+| `php_profiler.sql_literals` | `redact` | anywhere | `redact`: literals become `?`. `keep`: SQL text kept as written (may contain data) |
+| `php_profiler.sql_repeat_threshold` | `5` | anywhere | Calls from one call site that mark a query as `repeated`. `0` disables the flag |
+
+The C shim only registers these entries and hands the raw strings to Rust
+(`src/config.rs`), which interprets them. `env` reads the process environment:
+it works for CLI and for FPM pools that define `env[PHP_PROFILER_TRIGGER]`, but
+not for per-request FastCGI params. `cookie`/`query` triggers are planned (see ROADMAP).
+
+Planned for later phases: `php_profiler.output_format`.
+
+## SQL capture
+
+SQL calls are recognised inside the same function hooks that build the call tree
+(no extra hook point, no dependency on a driver or ORM):
+
+1. On entry of `PDO::query`/`exec`/`prepare`, the SQL is read from the first argument slot of the call frame; for `PDOStatement::execute` the SQL comes from a map `statement object handle -> SQL` filled when `query()`/`prepare()` returned the statement.
+2. The SQL is normalised (`src/sql.rs`) before anything is stored.
+3. A synthetic child frame `SQL: <normalised sql>` is entered under the PDO method for the duration of the call, so the query is its own node and the PDO method keeps almost no exclusive time.
+4. On exit the return value gives success (`false`/exception = error) and, for `exec`, the affected rows. The event is aggregated by (kind, SQL) with its callers.
+
+```
+ PDO::query frame ──► [enter] ──► "SQL: SELECT ... = ?" child frame
+        │                                   │
+   driver runs query                        │
+        │                                   │
+ [leave: ok? rows? statement handle] ──► SqlCollector (count, time, callers)
+```
+
+Frame arguments are read with the engine's own layout (`ZEND_CALL_FRAME_SLOT`); this is covered by the phpt tests on every supported version.
+
+## Output
+
+One file per profiled request: `cachegrind.out.<script>.<pid>.<seq>` in
+`output_dir`. Events: `Time_(ns)` (wall time) and `Memory_(bytes)` (net memory
+growth; callgrind costs are unsigned, so negative deltas are clamped to 0).
+Inclusive costs are on the `calls=` edges, exclusive costs on the function lines.
+Open with QCachegrind/KCachegrind, Webgrind, or `gprof2dot -f callgrind`.
+
+When SQL was captured, a second file `sql.<script>.<pid>.<seq>.json` lists each
+distinct (kind, normalised SQL) with `count`, `errors`, `total_ns`, `max_ns`,
+`rows` (`exec` only), `callers` (function, line, count) and `repeated`.
+
+Naming differs by PHP version where PHP itself differs, for example closures are
+`{closure}` before 8.4 and `{closure:file:line}` from 8.4.
+
+Known limits of phase 1: includes are attributed to the including function;
+generators are recorded per resume; function-name strings are built on every
+call (a per-function cache comes with the phase 4 overhead work).
 
 ## Safety principles
 
