@@ -78,6 +78,8 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     sql_repeat_threshold: *const c_char,
     io: *const c_char,
     speedscope: *const c_char,
+    cookie: *const c_char,
+    query: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -85,7 +87,14 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
             config::cstr(trigger_value).as_deref(),
         );
         let env = std::env::var("PHP_PROFILER_TRIGGER").ok();
-        if trigger.fires(env.as_deref()) {
+        let cookie = config::cstr(cookie);
+        let query = config::cstr(query);
+        let input = config::RequestInput {
+            env: env.as_deref(),
+            cookie: cookie.as_deref(),
+            query: query.as_deref(),
+        };
+        if trigger.fires(&input) {
             let settings = config::parse_settings(
                 config::cstr(output_dir).as_deref(),
                 config::cstr(sql).as_deref(),

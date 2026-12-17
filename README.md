@@ -78,15 +78,20 @@ gprof2dot -f callgrind /tmp/profiles/cachegrind.out.* | dot -Tsvg -o profile.svg
 ```
 
 For FPM, put the settings in the pool's `php.ini`/`conf.d` file. To profile only
-selected requests set `php_profiler.trigger=env` and `php_profiler.trigger_value=<secret>`,
-then start the process with `PHP_PROFILER_TRIGGER=<secret>`.
+selected requests set `php_profiler.trigger=cookie,query` and
+`php_profiler.trigger_value=<secret>`, then send the secret with the request, either
+as a cookie (`Cookie: PHP_PROFILER=<secret>`) or as a query parameter
+(`/page?PHP_PROFILER=<secret>`). For CLI scripts and workers use `trigger=env` and start
+the process with `PHP_PROFILER_TRIGGER=<secret>`. The modes can be combined
+(`env,cookie,query`); the secret is compared in constant time and an empty secret never
+matches. Without `trigger_value` every mode except `always` is inert.
 
 | INI setting | Default | Meaning |
 |---|---|---|
 | `php_profiler.enable` | `0` | Master switch, set at startup. `0` installs no hooks (no overhead) |
 | `php_profiler.output_dir` | `/tmp` | Where profiles are written |
-| `php_profiler.trigger` | `always` | `always` or `env` |
-| `php_profiler.trigger_value` | empty | Secret for the `env` trigger |
+| `php_profiler.trigger` | `always` | Comma-separated: `always`, `env`, `cookie`, `query` |
+| `php_profiler.trigger_value` | empty | Secret for `env`, `cookie` and `query` |
 | `php_profiler.sql` | `1` | Capture PDO SQL calls |
 | `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
 | `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |

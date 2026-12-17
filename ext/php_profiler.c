@@ -13,6 +13,7 @@
 
 #include "php.h"
 #include "php_ini.h"
+#include "SAPI.h"
 #include "ext/standard/info.h"
 #include "php_php_profiler.h"
 
@@ -58,7 +59,9 @@ static PHP_RINIT_FUNCTION(php_profiler)
                                  INI_STR("php_profiler.sql_literals"),
                                  INI_STR("php_profiler.sql_repeat_threshold"),
                                  INI_STR("php_profiler.io"),
-                                 INI_STR("php_profiler.speedscope")) == 0
+                                 INI_STR("php_profiler.speedscope"),
+                                 SG(request_info).cookie_data,
+                                 SG(request_info).query_string) == 0
         ? SUCCESS : FAILURE;
 }
 

@@ -22,7 +22,7 @@ Goal: a correct call tree with wall time and memory, exported as cachegrind.
   - PHP 7.4: `zend_execute_ex` override; `zend_execute_internal` override on 7.4, 8.0 and 8.1
 - [x] Per-call data: function name (`Class::method`), file, declaration line, call-site line, inclusive and exclusive wall time (monotonic clock), memory delta
 - [x] Aggregation by call path edge (caller, callee, call line) to bound memory usage
-- [x] INI settings: `php_profiler.enable` (system), `php_profiler.output_dir`, `php_profiler.trigger` (`always` | `env`), `php_profiler.trigger_value`
+- [x] INI settings: `php_profiler.enable` (system), `php_profiler.output_dir`, `php_profiler.trigger` (comma list of `always`, `env`, `cookie`, `query`), `php_profiler.trigger_value`
 - [x] Exporter: cachegrind format, one file per request
 - [x] Exceptions, generators, recursion and `exit()` keep the tree consistent
 - [x] Validated with an independent cachegrind parser (gprof2dot) and unit + phpt tests on 7.4 to 8.4
@@ -30,7 +30,7 @@ Goal: a correct call tree with wall time and memory, exported as cachegrind.
 Scope changes decided while implementing (see ADR 0004 and 0005):
 
 - Includes/requires are not recorded as frames on any version (the Observer API does not report them); hooking `zend_include_or_eval` moves to phase 3, together with I/O.
-- Triggers `cookie` and `query` are deferred: request globals are not available at RINIT. They need a post-request-startup hook and move to a later phase.
+- Triggers `cookie` and `query` were first deferred on the assumption that request globals are not available at RINIT. They are: `SG(request_info).cookie_data` and `query_string` hold the raw values at RINIT. Implemented after 0.1.1 (phpt 021).
 - Peak memory per function moves to phase 3 (phase 1 records net memory change).
 
 ## Phase 2: SQL through PDO (done)
