@@ -119,9 +119,27 @@ function pp_calls_prefixed(array $p, string $prefix): int
 }
 
 /** Decoded SQL summary; queries indexed by "kind: sql". */
+function pp_json_decode(string $path): array
+{
+    if (function_exists('json_decode')) {
+        return json_decode(file_get_contents($path), true);
+    }
+    // PHP 7.4 builds ship json as a shared extension that the test PHP did not load:
+    // decode in a child process that loads it, and bring the result back serialized.
+    $args = [PHP_BINARY, '-n'];
+    if (is_file(PHP_EXTENSION_DIR . '/json.so')) {
+        array_push($args, '-d', 'extension=' . PHP_EXTENSION_DIR . '/json.so');
+    }
+    array_push($args, '-r', 'echo serialize(json_decode(file_get_contents($argv[1]), true));', $path);
+    $proc = proc_open($args, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out = stream_get_contents($pipes[1]);
+    proc_close($proc);
+    return unserialize($out);
+}
+
 function pp_sql(string $path): array
 {
-    $d = json_decode(file_get_contents($path), true);
+    $d = pp_json_decode($path);
     $by = [];
     foreach ($d['queries'] as $q) {
         $by[$q['kind'] . ': ' . $q['sql']] = $q;
