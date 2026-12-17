@@ -12,16 +12,31 @@
 #endif
 
 #include "php.h"
+#include "php_ini.h"
 #include "ext/standard/info.h"
 #include "php_php_profiler.h"
 
+/*
+ * INI settings. They are only declared here; their meaning is implemented in
+ * Rust (src/config.rs), which receives the raw strings.
+ */
+PHP_INI_BEGIN()
+    PHP_INI_ENTRY("php_profiler.enable", "0", PHP_INI_SYSTEM, NULL)
+    PHP_INI_ENTRY("php_profiler.output_dir", "/tmp", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.trigger", "always", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.trigger_value", "", PHP_INI_ALL, NULL)
+PHP_INI_END()
+
 static PHP_MINIT_FUNCTION(php_profiler)
 {
-    return php_profiler_rs_minit(type, module_number) == 0 ? SUCCESS : FAILURE;
+    REGISTER_INI_ENTRIES();
+    return php_profiler_rs_minit(type, module_number, INI_STR("php_profiler.enable")) == 0
+        ? SUCCESS : FAILURE;
 }
 
 static PHP_MSHUTDOWN_FUNCTION(php_profiler)
 {
+    UNREGISTER_INI_ENTRIES();
     return php_profiler_rs_mshutdown(type, module_number) == 0 ? SUCCESS : FAILURE;
 }
 
@@ -30,7 +45,11 @@ static PHP_RINIT_FUNCTION(php_profiler)
 #if defined(ZTS) && defined(COMPILE_DL_PHP_PROFILER)
     ZEND_TSRMLS_CACHE_UPDATE();
 #endif
-    return php_profiler_rs_rinit(type, module_number) == 0 ? SUCCESS : FAILURE;
+    return php_profiler_rs_rinit(type, module_number,
+                                 INI_STR("php_profiler.trigger"),
+                                 INI_STR("php_profiler.trigger_value"),
+                                 INI_STR("php_profiler.output_dir")) == 0
+        ? SUCCESS : FAILURE;
 }
 
 static PHP_RSHUTDOWN_FUNCTION(php_profiler)

@@ -4,6 +4,12 @@
  * the surface that can break between PHP versions.
  */
 #include "php.h"
+#include "php_ini.h"
 #include "ext/standard/info.h"
 #include "zend_API.h"
+#include "zend_compile.h"
+#include "zend_execute.h"
 #include "zend_modules.h"
+#if PHP_VERSION_ID >= 80000
+#include "zend_observer.h"
+#endif
