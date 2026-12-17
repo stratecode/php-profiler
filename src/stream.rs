@@ -1,0 +1,539 @@
+//! Streams a request's exact folded stacks to an external ingester (Vector, the
+//! portal, anything that reads JSON lines).
+//!
+//! Wire format (`docs/INGEST.md`): one JSON object per message, either `stacks`
+//! (a slice of the request's `[stack, self_ns]` pairs) or `request` (one summary
+//! per request, sent last). Every `stacks` message is self-contained and
+//! additive, so there is no reassembly and a lost message only loses its slice.
+//!
+//! Transports:
+//! * `udp://host:port`: one message per datagram (<= 1400 bytes by default).
+//!   Fire and forget, lossy under load.
+//! * `tcp://host:port`: the same messages, newline-delimited, on a persistent
+//!   connection. No loss while the connection is up; if the collector is
+//!   unreachable the batch is dropped (a request must never wait for it).
+//! * `file`: the same lines appended to `<output_dir>/stacks.<script>.<pid>.<seq>.ndjson`
+//!   for an ingester that tails files (Vector's `file` source). Lossless: files
+//!   persist and ingesters checkpoint their position.
+
+use crate::export::json::escape;
+use std::cell::RefCell;
+use std::io::Write;
+use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Safe UDP payload: Ethernet MTU 1500 minus IP and UDP headers, with margin.
+pub const DEFAULT_UDP_MAX: usize = 1400;
+/// Line size for TCP and files, where no MTU applies.
+pub const DEFAULT_LINE_MAX: usize = 16 * 1024;
+
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+/// After a failed connection do not try again for this long: a dead collector
+/// must not add its connect timeout to every request.
+const TCP_RETRY_AFTER: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Udp(String),
+    Tcp(String),
+    File,
+}
+
+impl Target {
+    /// `udp://host:port`, `tcp://host:port`, `file`. A bare `host:port` means UDP.
+    /// Anything else (including an empty string) disables streaming.
+    pub fn parse(s: &str) -> Option<Target> {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("file") {
+            return Some(Target::File);
+        }
+        let (scheme, rest) = match s.split_once("://") {
+            Some((sch, rest)) => (sch.to_ascii_lowercase(), rest),
+            None => ("udp".to_owned(), s),
+        };
+        let valid = rest
+            .rsplit_once(':')
+            .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok());
+        if !valid {
+            return None;
+        }
+        match scheme.as_str() {
+            "udp" => Some(Target::Udp(rest.to_owned())),
+            "tcp" => Some(Target::Tcp(rest.to_owned())),
+            _ => None,
+        }
+    }
+
+    /// Largest message for this transport unless the user sets one.
+    pub fn default_max(&self) -> usize {
+        match self {
+            Target::Udp(_) => DEFAULT_UDP_MAX,
+            _ => DEFAULT_LINE_MAX,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SendStats {
+    /// Messages handed to the transport (stacks + request).
+    pub sent: u32,
+    /// Messages that could not be sent.
+    pub dropped: u32,
+    pub bytes: u64,
+}
+
+pub struct Meta<'a> {
+    pub app: &'a str,
+    pub host: &'a str,
+    pub pid: u32,
+    pub req: u64,
+    pub wall_ns: u64,
+    pub http: Option<&'a crate::http::HttpInfo>,
+}
+
+/// Smallest message size accepted, so a header always fits.
+pub const MIN_MAX: usize = 512;
+
+thread_local! {
+    static UDP: RefCell<Option<(String, UdpSocket)>> = const { RefCell::new(None) };
+    static TCP: RefCell<TcpState> = const { RefCell::new(TcpState { conn: None, failed_at: None }) };
+}
+
+struct TcpState {
+    conn: Option<(String, TcpStream)>,
+    failed_at: Option<Instant>,
+}
+
+/// Name of the machine, for the `host` field.
+pub fn hostname() -> &'static str {
+    static HOST: OnceLock<String> = OnceLock::new();
+    HOST.get_or_init(|| {
+        std::env::var("HOSTNAME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .or_else(|| {
+                std::fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|h| !h.is_empty())
+            })
+            .unwrap_or_else(|| "unknown".to_owned())
+    })
+}
+
+pub fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+fn header(m: &Meta, ts_ms: u128) -> String {
+    format!(
+        "{{\"v\":1,\"type\":\"stacks\",\"app\":\"{}\",\"host\":\"{}\",\"pid\":{},\"req\":{},\"ts_ms\":{},\"unit\":\"ns\",\"samples\":[",
+        escape(m.app),
+        escape(m.host),
+        m.pid,
+        m.req,
+        ts_ms
+    )
+}
+
+/// Keeps a stack inside `budget` bytes of JSON by cutting frames from the root side.
+fn fit(stack: &str, budget: usize) -> String {
+    let e = escape(stack);
+    if e.len() <= budget {
+        return e;
+    }
+    // Cut the raw text (not the escaped one) so no escape sequence is split.
+    let keep = budget.saturating_sub(3);
+    let (mut len, mut cut) = (0, stack.len());
+    for (i, c) in stack.char_indices().rev() {
+        let l = escape(c.encode_utf8(&mut [0; 4])).len();
+        if len + l > keep {
+            break;
+        }
+        len += l;
+        cut = i;
+    }
+    format!("...{}", escape(&stack[cut..]))
+}
+
+/// Splits the stacks into `stacks` messages of at most `max` bytes.
+pub fn pack(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> Vec<String> {
+    let head = header(m, ts_ms);
+    let tail = "]}";
+    let budget = max.saturating_sub(head.len() + tail.len() + 32);
+    let mut out = Vec::new();
+    let mut cur = head.clone();
+    let mut first = true;
+    for (stack, ns) in folded {
+        let item = format!("[\"{}\",{}]", fit(stack, budget), ns);
+        if !first && cur.len() + item.len() + 1 + tail.len() > max {
+            cur.push_str(tail);
+            out.push(std::mem::replace(&mut cur, head.clone()));
+            first = true;
+        }
+        if !first {
+            cur.push(',');
+        }
+        cur.push_str(&item);
+        first = false;
+    }
+    if !first {
+        cur.push_str(tail);
+        out.push(cur);
+    }
+    out
+}
+
+/// The `stacks` messages of a request followed by its `request` summary.
+pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> Vec<String> {
+    let mut msgs = pack(m, folded, max, ts_ms);
+    let n = msgs.len();
+    msgs.push(format!(
+        "{{\"v\":1,\"type\":\"request\",\"app\":\"{}\",\"host\":\"{}\",\"pid\":{},\"req\":{},\"ts_ms\":{},\"wall_ns\":{},\"datagrams\":{}{}}}",
+        escape(m.app),
+        escape(m.host),
+        m.pid,
+        m.req,
+        ts_ms,
+        m.wall_ns,
+        n,
+        m.http
+            .map(|h| format!(",\"http\":{}", h.to_json()))
+            .unwrap_or_default()
+    ));
+    msgs
+}
+
+/// Hands the messages to the transport. Never blocks for long and never fails the request.
+pub fn send(target: &Target, dir: &Path, stem: &str, msgs: &[String]) -> SendStats {
+    match target {
+        Target::Udp(addr) => send_udp(addr, msgs),
+        Target::Tcp(addr) => send_tcp(addr, msgs),
+        Target::File => send_file(dir, stem, msgs),
+    }
+}
+
+fn send_udp(addr: &str, msgs: &[String]) -> SendStats {
+    let mut st = SendStats::default();
+    UDP.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.as_ref().map(|(t, _)| t.as_str()) != Some(addr) {
+            *s = UdpSocket::bind("0.0.0.0:0")
+                .and_then(|u| u.set_nonblocking(true).map(|()| u))
+                .and_then(|u| u.connect(addr).map(|()| u))
+                .ok()
+                .map(|u| (addr.to_owned(), u));
+        }
+        let Some((_, sock)) = s.as_ref() else {
+            st.dropped = msgs.len() as u32;
+            return;
+        };
+        for p in msgs {
+            match sock.send(p.as_bytes()) {
+                Ok(n) => {
+                    st.sent += 1;
+                    st.bytes += n as u64;
+                }
+                Err(_) => st.dropped += 1,
+            }
+        }
+    });
+    st
+}
+
+fn connect_tcp(addr: &str) -> Option<TcpStream> {
+    let sa = addr.to_socket_addrs().ok()?.next()?;
+    let c = TcpStream::connect_timeout(&sa, TCP_CONNECT_TIMEOUT).ok()?;
+    c.set_write_timeout(Some(TCP_WRITE_TIMEOUT)).ok()?;
+    c.set_nodelay(true).ok()?;
+    Some(c)
+}
+
+fn send_tcp(addr: &str, msgs: &[String]) -> SendStats {
+    let mut st = SendStats::default();
+    TCP.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.conn.as_ref().map(|(t, _)| t.as_str()) != Some(addr) {
+            s.conn = None;
+        }
+        if s.conn.is_none() {
+            if s.failed_at.is_some_and(|t| t.elapsed() < TCP_RETRY_AFTER) {
+                st.dropped = msgs.len() as u32;
+                return;
+            }
+            match connect_tcp(addr) {
+                Some(c) => {
+                    s.conn = Some((addr.to_owned(), c));
+                    s.failed_at = None;
+                }
+                None => {
+                    s.failed_at = Some(Instant::now());
+                    st.dropped = msgs.len() as u32;
+                    return;
+                }
+            }
+        }
+        let mut buf = String::with_capacity(msgs.iter().map(|m| m.len() + 1).sum());
+        for m in msgs {
+            buf.push_str(m);
+            buf.push('\n');
+        }
+        let ok = s
+            .conn
+            .as_mut()
+            .is_some_and(|(_, c)| c.write_all(buf.as_bytes()).is_ok());
+        if ok {
+            st.sent = msgs.len() as u32;
+            st.bytes = buf.len() as u64;
+        } else {
+            // How much arrived is unknown, so the batch is not re-sent (it would double count).
+            s.conn = None;
+            s.failed_at = Some(Instant::now());
+            st.dropped = msgs.len() as u32;
+        }
+    });
+    st
+}
+
+fn send_file(dir: &Path, stem: &str, msgs: &[String]) -> SendStats {
+    let mut buf = String::new();
+    for m in msgs {
+        buf.push_str(m);
+        buf.push('\n');
+    }
+    let path = dir.join(format!("stacks.{stem}.ndjson"));
+    match std::fs::write(&path, &buf) {
+        Ok(()) => SendStats {
+            sent: msgs.len() as u32,
+            dropped: 0,
+            bytes: buf.len() as u64,
+        },
+        Err(_) => SendStats {
+            sent: 0,
+            dropped: msgs.len() as u32,
+            bytes: 0,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, UdpSocket};
+
+    fn meta() -> Meta<'static> {
+        Meta {
+            app: "app",
+            host: "h",
+            pid: 1,
+            req: 7,
+            wall_ns: 9,
+            http: None,
+        }
+    }
+
+    fn many(n: u64) -> Vec<(String, u64)> {
+        (0..n)
+            .map(|i| {
+                (
+                    format!("{{main}};ctrl::run;svc::step{i};repo::find"),
+                    1000 + i,
+                )
+            })
+            .collect()
+    }
+
+    /// Sum of the `[stack,ns]` pairs of a `stacks` message, without a JSON parser.
+    fn sum_samples(msg: &str) -> u64 {
+        let body = &msg[msg.find("\"samples\":[").unwrap() + 11..msg.len() - 2];
+        body.split("],[")
+            .map(|p| p.trim_matches(|c| c == '[' || c == ']'))
+            .map(|p| p.rsplit(',').next().unwrap().parse::<u64>().unwrap())
+            .sum()
+    }
+
+    #[test]
+    fn targets_parse() {
+        assert_eq!(Target::parse("file"), Some(Target::File));
+        assert_eq!(
+            Target::parse("udp://127.0.0.1:9000"),
+            Some(Target::Udp("127.0.0.1:9000".into()))
+        );
+        assert_eq!(
+            Target::parse(" tcp://vector:9000 "),
+            Some(Target::Tcp("vector:9000".into()))
+        );
+        assert_eq!(
+            Target::parse("vector:9000"),
+            Some(Target::Udp("vector:9000".into()))
+        );
+        for bad in [
+            "",
+            "tcp://",
+            "tcp://host",
+            "http://h:80",
+            "udp://h:99999",
+            ":9000",
+        ] {
+            assert_eq!(Target::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn messages_respect_the_limit_and_keep_every_sample() {
+        let folded = many(500);
+        let want: u64 = folded.iter().map(|(_, n)| n).sum();
+        let msgs = messages(&meta(), &folded, 1400, 42);
+        assert!(msgs.iter().all(|p| p.len() <= 1400));
+        let (req, stacks) = msgs.split_last().unwrap();
+        assert!(stacks.len() > 1);
+        assert!(stacks
+            .iter()
+            .all(|p| p.starts_with("{\"v\":1,\"type\":\"stacks\"")));
+        assert_eq!(stacks.iter().map(|p| sum_samples(p)).sum::<u64>(), want);
+        // every stacks message of the request carries the same timestamp
+        assert!(stacks.iter().all(|p| p.contains("\"ts_ms\":42,")));
+        assert!(req.contains("\"type\":\"request\""));
+        assert!(req.contains(&format!("\"datagrams\":{}", stacks.len())));
+    }
+
+    #[test]
+    fn oversized_stack_is_cut_from_the_root_side() {
+        let deep = (0..400)
+            .map(|i| format!("f{i}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let d = pack(&meta(), &[(deep, 5)], 1400, 0);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].len() <= 1400);
+        assert!(d[0].contains("...") && d[0].contains("f399"));
+    }
+
+    #[test]
+    fn cutting_never_splits_an_escape_sequence() {
+        // a stack made of quotes: every char is two bytes once escaped
+        let stack = "\"".repeat(2000);
+        let d = pack(&meta(), &[(stack, 5)], 1400, 0);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].len() <= 1400);
+        let body = &d[0][d[0].find("\"samples\":[[\"...").unwrap() + 16..];
+        // after the marker only complete \" pairs remain
+        let inner = &body[..body.find("\",5]").unwrap()];
+        assert!(inner.len() % 2 == 0 && inner.matches("\\\"").count() * 2 == inner.len());
+    }
+
+    #[test]
+    fn names_are_escaped() {
+        let d = pack(&meta(), &[("a\"b;c".into(), 1)], 1400, 0);
+        assert!(d[0].contains("a\\\"b;c"));
+    }
+
+    #[test]
+    fn udp_delivers_every_datagram_to_a_receiver() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let addr = rx.local_addr().unwrap().to_string();
+        let folded = many(60);
+        let want: u64 = folded.iter().map(|(_, n)| n).sum();
+        let msgs = messages(&meta(), &folded, 1400, 1);
+        let st = send(&Target::Udp(addr), Path::new("."), "x", &msgs);
+        assert_eq!((st.sent as usize, st.dropped), (msgs.len(), 0));
+        let mut got = 0u64;
+        let mut n = 0;
+        let mut buf = [0u8; 2048];
+        while let Ok(len) = rx.recv(&mut buf) {
+            let s = std::str::from_utf8(&buf[..len]).unwrap();
+            if s.contains("\"type\":\"stacks\"") {
+                got += sum_samples(s);
+            }
+            n += 1;
+            if n == msgs.len() {
+                break;
+            }
+        }
+        assert_eq!(n, msgs.len());
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn tcp_delivers_lines_in_order_and_reuses_the_connection() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let folded = many(40);
+        let want: u64 = folded.iter().map(|(_, n)| n).sum();
+        let target = Target::Tcp(addr);
+        let a = messages(&meta(), &folded, 1400, 1);
+        let b = messages(&meta(), &folded, 1400, 2);
+        let (sa, sb) = (
+            send(&target, Path::new("."), "x", &a),
+            send(&target, Path::new("."), "x", &b),
+        );
+        assert_eq!((sa.dropped, sb.dropped), (0, 0));
+        // one connection carried both requests
+        let (conn, _) = l.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let mut lines = Vec::new();
+        for line in BufReader::new(conn).lines() {
+            match line {
+                Ok(l) => lines.push(l),
+                Err(_) => break,
+            }
+            if lines.len() == a.len() + b.len() {
+                break;
+            }
+        }
+        assert_eq!(lines.len(), a.len() + b.len());
+        let stacks: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("\"type\":\"stacks\""))
+            .collect();
+        assert_eq!(stacks.iter().map(|l| sum_samples(l)).sum::<u64>(), want * 2);
+        assert!(lines[a.len() - 1].contains("\"type\":\"request\""));
+    }
+
+    #[test]
+    fn tcp_to_a_closed_port_drops_without_blocking() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        drop(l);
+        let msgs = messages(&meta(), &many(5), 1400, 1);
+        let t0 = Instant::now();
+        let st = send(&Target::Tcp(addr.clone()), Path::new("."), "x", &msgs);
+        assert_eq!((st.sent, st.dropped as usize), (0, msgs.len()));
+        // a second attempt inside the retry window does not even try to connect
+        let t1 = Instant::now();
+        let st = send(&Target::Tcp(addr), Path::new("."), "x", &msgs);
+        assert_eq!(st.sent, 0);
+        assert!(t1.elapsed() < Duration::from_millis(20));
+        assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn file_target_writes_one_line_per_message() {
+        let dir = std::env::temp_dir().join(format!("pp_stream_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folded = many(30);
+        let want: u64 = folded.iter().map(|(_, n)| n).sum();
+        let msgs = messages(&meta(), &folded, 16384, 1);
+        let st = send(&Target::File, &dir, "t.1.0", &msgs);
+        assert_eq!(st.dropped, 0);
+        let text = std::fs::read_to_string(dir.join("stacks.t.1.0.ndjson")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), msgs.len());
+        let got: u64 = lines
+            .iter()
+            .filter(|l| l.contains("\"type\":\"stacks\""))
+            .map(|l| sum_samples(l))
+            .sum();
+        assert_eq!(got, want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

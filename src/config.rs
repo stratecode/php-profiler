@@ -131,6 +131,29 @@ fn pair_matches(raw: &str, sep: char, secret: &[u8]) -> bool {
 
 /// Builds the per-request settings from raw INI strings. Invalid values fall
 /// back to safe defaults (literals redacted, threshold 5).
+/// Applies the streaming and HTTP-context INI values on top of `base`.
+/// `env_udp` is the `PHP_PROFILER_UDP=host:port` alias, used when the INI is empty.
+pub fn with_stream(
+    mut base: Settings,
+    stream: Option<&str>,
+    stream_max: Option<&str>,
+    http_headers: Option<&str>,
+    http_query: Option<&str>,
+    env_udp: Option<&str>,
+) -> Settings {
+    base.stream = stream
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(env_udp.map(str::trim).filter(|s| !s.is_empty()))
+        .and_then(crate::stream::Target::parse);
+    base.stream_max = stream_max
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    base.http_headers = crate::http::parse_header_allowlist(http_headers);
+    base.http_query = crate::http::QueryMode::parse(http_query);
+    base
+}
+
 pub fn parse_settings(
     output_dir: Option<&str>,
     sql: Option<&str>,
@@ -155,6 +178,7 @@ pub fn parse_settings(
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(d.repeat_threshold),
         io_enabled: io.map_or(d.io_enabled, |v| parse_bool(Some(v))),
+        ..Settings::default()
     }
 }
 
@@ -264,5 +288,31 @@ mod tests {
             parse_settings(Some(""), None, None, None, None).output_dir,
             "/tmp"
         );
+    }
+
+    #[test]
+    fn stream_settings_and_env_alias() {
+        let d = Settings::default();
+        assert!(with_stream(d.clone(), None, None, None, None, None)
+            .stream
+            .is_none());
+        let s = with_stream(
+            d.clone(),
+            None,
+            Some("2000"),
+            Some("X-Request-Id, Cookie"),
+            Some("keys"),
+            Some("vector:9000"),
+        );
+        assert_eq!(
+            s.stream,
+            Some(crate::stream::Target::Udp("vector:9000".into()))
+        );
+        assert_eq!(s.stream_max, 2000);
+        assert_eq!(s.http_headers, vec!["x-request-id".to_string()]);
+        assert_eq!(s.http_query, crate::http::QueryMode::Keys);
+        // The INI wins over the environment alias.
+        let s = with_stream(d, Some("file"), None, None, None, Some("vector:9000"));
+        assert_eq!(s.stream, Some(crate::stream::Target::File));
     }
 }

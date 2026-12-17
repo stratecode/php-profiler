@@ -108,6 +108,10 @@ matches. Without `trigger_value` every mode except `always` is inert.
 | `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
 | `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
 | `php_profiler.io` | `1` | Capture file and stream I/O (`io.*.json`) |
+| `php_profiler.stream` | *(empty)* | Send exact folded stacks to a collector: `udp://h:p`, `tcp://h:p` or `file`. See [docs/INGEST.md](docs/INGEST.md) |
+| `php_profiler.stream_max` | `0` | Max message size in bytes (`0` = 1400 UDP, 16384 otherwise) |
+| `php_profiler.http_headers` | *(empty)* | Request headers added to the streamed HTTP context (credentials are never sent) |
+| `php_profiler.http_query` | `off` | Query string in the HTTP context: `off`, `keys`, `full` |
 
 ### Memory, GC and worker trend
 

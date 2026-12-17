@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Added
+- Stream export (`php_profiler.stream`): exact folded stacks per request over UDP, TCP or an NDJSON file, for Vector or the portal. See `docs/INGEST.md`.
+- HTTP request context in the streamed `request` message (method, path, status, size, host, opt-in headers and query keys; credentials never sent) and `php_profiler_set_route()` to report the route template.
+
 ## [0.1.1] - 2026-12-17
 
 ### Added

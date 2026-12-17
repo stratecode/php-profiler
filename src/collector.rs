@@ -84,7 +84,19 @@ struct Frame {
     /// Highest usage seen while this frame was open.
     max_mem: i64,
     child: Cost,
+    /// Node of this call in the call-path trie (`NO_NODE` when paths are not tracked).
+    node: u32,
 }
+
+/// One distinct call stack (root to this function) with its exact self time.
+#[derive(Clone, Copy, Debug)]
+struct PathNode {
+    parent: u32,
+    func: FuncId,
+    self_ns: u64,
+}
+
+const NO_NODE: u32 = u32::MAX;
 
 struct Parked {
     stack: Vec<Frame>,
@@ -106,6 +118,10 @@ pub struct Collector {
     /// Context that resumed `cur`; it gets the run time back when `cur` yields.
     cur_resumer: usize,
     cur_run_start_ns: u64,
+    /// Call-path trie: one node per distinct stack. Only filled when `track_paths` is on.
+    track_paths: bool,
+    nodes: Vec<PathNode>,
+    node_index: crate::hash::FastMap<(u32, FuncId), u32>,
     /// Number of `leave` events that did not match any open frame.
     pub unmatched_leaves: u64,
 }
@@ -113,6 +129,15 @@ pub struct Collector {
 impl Collector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Also records exact call paths (see [`Collector::folded`]). Costs one hash
+    /// lookup per call, so it is off unless a stream target is configured.
+    pub fn with_paths() -> Self {
+        Collector {
+            track_paths: true,
+            ..Self::default()
+        }
     }
 
     /// Returns the id of the function, registering it if it is new.
@@ -156,7 +181,14 @@ impl Collector {
         if let Some(parent) = self.stack.last_mut() {
             parent.max_mem = parent.max_mem.max(mem.usage);
         }
+        let node = if self.track_paths {
+            let parent = self.stack.last().map_or(NO_NODE, |f| f.node);
+            self.path_node(parent, func)
+        } else {
+            NO_NODE
+        };
         self.stack.push(Frame {
+            node,
             token,
             func,
             call_line,
@@ -166,6 +198,20 @@ impl Collector {
             max_mem: mem.usage,
             child: Cost::default(),
         });
+    }
+
+    fn path_node(&mut self, parent: u32, func: FuncId) -> u32 {
+        if let Some(&n) = self.node_index.get(&(parent, func)) {
+            return n;
+        }
+        let n = self.nodes.len() as u32;
+        self.nodes.push(PathNode {
+            parent,
+            func,
+            self_ns: 0,
+        });
+        self.node_index.insert((parent, func), n);
+        n
     }
 
     /// Records the end of the call identified by `token`.
@@ -264,6 +310,10 @@ impl Collector {
         let stats = &mut self.stats[frame.func];
         stats.calls += 1;
         stats.exclusive.add(exclusive);
+        if frame.node != NO_NODE {
+            let n = &mut self.nodes[frame.node as usize];
+            n.self_ns = n.self_ns.saturating_add(exclusive.time_ns);
+        }
         stats.peak_mem = stats.peak_mem.max(max_mem.saturating_sub(frame.start_mem));
 
         if let Some(parent) = self.stack.last_mut() {
@@ -293,6 +343,24 @@ impl Collector {
     /// Edges in deterministic order: (caller, callee, call line).
     pub fn edges(&self) -> impl Iterator<Item = (FuncId, FuncId, u32, &Edge)> {
         self.edges.iter().map(|(&(a, b, l), e)| (a, b, l, e))
+    }
+
+    /// Exact folded stacks (`a;b;c`, root first) with their self time in ns, one
+    /// per distinct call path. Empty unless the collector was built with
+    /// [`Collector::with_paths`].
+    pub fn folded(&self) -> Vec<(String, u64)> {
+        let mut out = Vec::with_capacity(self.nodes.len());
+        for n in self.nodes.iter().filter(|n| n.self_ns > 0) {
+            let mut names: Vec<&str> = Vec::new();
+            let mut cur = Some(n);
+            while let Some(x) = cur {
+                names.push(self.funcs[x.func].key.name.as_str());
+                cur = (x.parent != NO_NODE).then(|| &self.nodes[x.parent as usize]);
+            }
+            names.reverse();
+            out.push((names.join(";"), n.self_ns));
+        }
+        out
     }
 
     pub fn stats(&self, id: FuncId) -> &FuncStats {
@@ -377,6 +445,66 @@ mod tests {
             .edges()
             .any(|(a, b, _, e)| a == task && b == suspend && e.calls == 1));
         assert!(!c.edges().any(|(a, b, _, _)| a == resume && b == suspend));
+    }
+
+    #[test]
+    fn folded_stacks_are_exact_per_call_path() {
+        // main(0..100) -> a(10..60) -> b(20..40); main -> b(70..80)
+        let mut c = Collector::with_paths();
+        let main = c.intern("{main}", "/x.php", 0);
+        let a = c.intern("a", "/x.php", 1);
+        let b = c.intern("b", "/x.php", 2);
+        c.enter(1, main, 0, 0, m(0));
+        c.enter(2, a, 1, 10, m(0));
+        c.enter(3, b, 2, 20, m(0));
+        c.leave(3, 40, m(0));
+        c.leave(2, 60, m(0));
+        c.enter(4, b, 3, 70, m(0));
+        c.leave(4, 80, m(0));
+        c.leave(1, 100, m(0));
+        let mut f = c.folded();
+        f.sort();
+        assert_eq!(
+            f,
+            vec![
+                ("{main}".to_owned(), 40),
+                ("{main};a".to_owned(), 30),
+                ("{main};a;b".to_owned(), 20),
+                ("{main};b".to_owned(), 10),
+            ]
+        );
+        // the folded self times add up to the exclusive times of the call graph
+        let total: u64 = f.iter().map(|(_, ns)| ns).sum();
+        let by_func: u64 = c.functions().map(|(_, _, s)| s.exclusive.time_ns).sum();
+        assert_eq!(total, by_func);
+        // without path tracking nothing is recorded
+        let mut plain = Collector::new();
+        let id = plain.intern("x", "/x.php", 1);
+        plain.enter(1, id, 0, 0, m(0));
+        plain.leave(1, 5, m(0));
+        assert!(plain.folded().is_empty());
+    }
+
+    #[test]
+    fn folded_stacks_follow_fibers() {
+        let mut c = Collector::with_paths();
+        let (main, start, task) = (
+            c.intern("{main}", "a.php", 0),
+            c.intern("Fiber::start", "", 0),
+            c.intern("task", "a.php", 2),
+        );
+        c.enter(1, main, 0, 0, m(0));
+        c.enter(2, start, 1, 5, m(0));
+        c.switch_fiber(0x10, 0x20, 10);
+        c.enter(3, task, 0, 10, m(0));
+        c.leave(3, 30, m(0));
+        c.switch_fiber(0x20, 0x10, 30);
+        c.leave(2, 40, m(0));
+        c.leave(1, 100, m(0));
+        let f = c.folded();
+        // the fiber's frames are a root stack of their own, not a child of main
+        assert!(f.iter().any(|(s, ns)| s == "task" && *ns == 20));
+        assert!(f.iter().any(|(s, _)| s == "{main};Fiber::start"));
     }
 
     #[test]
