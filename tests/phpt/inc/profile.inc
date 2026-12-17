@@ -25,7 +25,7 @@ function pp_rmdir(string $dir): void
 function pp_run(string $script, array $ini = [], array $env = [], bool $enable = true): array
 {
     $dir = pp_tmpdir();
-    $args = [PHP_BINARY, '-n', '-d', 'extension_dir=' . ini_get('extension_dir'),
+    $args = [PHP_BINARY, '-n', '-d', 'extension_dir=' . (realpath(ini_get('extension_dir')) ?: ini_get('extension_dir')),
         '-d', 'extension=php_profiler', '-d', 'memory_limit=256M'];
     $ini = ['php_profiler.enable' => $enable ? '1' : '0', 'php_profiler.output_dir' => $dir] + $ini;
     foreach ($ini as $k => $v) {
