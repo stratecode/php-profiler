@@ -1,11 +1,15 @@
-# Builds prebuilt binaries for PIE and attaches them to a draft GitHub release.
-# Triggered by pushing a tag like v0.2.0. Publish the draft release manually
-# after checking the assets. See docs/RELEASING.md.
+# Builds prebuilt binaries for PIE and attaches them to a GitHub release.
+# Triggered by pushing a tag like v0.2.0. The release is created as a draft, the
+# assets are attached, and it is published only if every build succeeded (immutable
+# releases forbid adding assets after publication). See docs/RELEASING.md.
 name: Release binaries for PIE
 
 on:
   push:
     tags: ["v*"]
+  # Run from the Actions tab (branch main): the workflow derives the tag from
+  # Cargo.toml and the draft release creates it, at this commit, when published.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,6 +17,8 @@ permissions:
 jobs:
   check-version:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       # actions/checkout does not support SHA-256 repositories yet, so fetch manually.
       - name: Checkout (SHA-256 repository)
@@ -21,14 +27,49 @@ jobs:
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
           git fetch -q --depth 1 origin "${{ github.sha }}"
           git checkout -q FETCH_HEAD
-      - name: Tag must match Cargo.toml version
+      - name: Resolve the tag and check it against Cargo.toml
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           cargo_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          test "v${cargo_version}" = "${GITHUB_REF_NAME}" \
-            || { echo "Tag ${GITHUB_REF_NAME} != Cargo.toml v${cargo_version}"; exit 1; }
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            test "${GITHUB_REF_NAME}" = "main" || { echo "Run this workflow from main"; exit 1; }
+            tag="v${cargo_version}"
+            if gh api "repos/${{ github.repository }}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+              echo "Tag ${tag} already exists: bump the version in Cargo.toml first"; exit 1
+            fi
+          else
+            tag="${GITHUB_REF_NAME}"
+            test "v${cargo_version}" = "${tag}" \
+              || { echo "Tag ${tag} != Cargo.toml v${cargo_version}"; exit 1; }
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  # The PIE action only attaches assets to an existing release, so create the draft
+  # first. Never create the release by hand: with immutable releases enabled, a
+  # release published before its assets exist can never receive them.
+  draft-release:
+    needs: check-version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Create draft release (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+        run: |
+          if gh api "repos/${{ github.repository }}/releases" --paginate \
+               --jq ".[] | select(.tag_name==\"$TAG\") | .id" | grep -q .; then
+            echo "Release for $TAG already exists"
+          else
+            gh api --method POST "repos/${{ github.repository }}/releases" \
+              -f tag_name="$TAG" -f target_commitish="${{ github.sha }}" -f name="${TAG#v}" -F draft=true -F generate_release_notes=true
+          fi
 
   binaries:
-    needs: check-version
+    needs: [check-version, draft-release]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -64,18 +105,17 @@ jobs:
           echo "LIBCLANG_PATH=$(dirname "$libclang")" >> "$GITHUB_ENV"
           echo "Using $libclang"
       - run: rustup show active-toolchain || rustup toolchain install
-      - name: Build and upload to draft release
+      - name: Build and upload to the draft release
         uses: php/pie-ext-binary-builder@0.0.2
         with:
-          release-tag: ${{ github.ref_name }}
-          create-release: "true"
+          release-tag: ${{ needs.check-version.outputs.tag }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   # Alpine/musl binaries (the official php:*-alpine images and stratecode/php).
   # The bindings are generated on the runner from the target image's headers and
   # the code is compiled inside rust:alpine (see bench/build-musl.sh).
   musl:
-    needs: binaries
+    needs: [check-version, binaries]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -107,7 +147,7 @@ jobs:
       - name: Package and attach to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.check-version.outputs.tag }}
         run: |
           arch=$(uname -m); [ "$arch" = "aarch64" ] && arch=arm64
           name="php_php_profiler-${TAG}_php${{ matrix.php }}-${arch}-linux-musl-nts.zip"
@@ -118,3 +158,24 @@ jobs:
           gh api --method POST -H "Content-Type: application/zip" \
             "https://uploads.github.com/repos/${{ github.repository }}/releases/$id/assets?name=$name" \
             --input "$name"
+
+  # Publish only when every binary (glibc, macOS and musl) was attached.
+  publish:
+    needs: [check-version, binaries, musl]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+        run: |
+          id=$(gh api "repos/${{ github.repository }}/releases" --paginate \
+                 --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          test -n "$id" || { echo "release for $TAG not found"; exit 1; }
+          n=$(gh api "repos/${{ github.repository }}/releases/$id" --jq '.assets|length')
+          echo "Release has $n assets"
+          # 6 PHP versions x (3 glibc/macOS + 2 musl) = 30
+          test "$n" -eq 30 || { echo "expected 30 assets, found $n"; exit 1; }
+          gh api --method PATCH "repos/${{ github.repository }}/releases/$id" -F draft=false
