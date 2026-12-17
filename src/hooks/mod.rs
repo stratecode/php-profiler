@@ -17,7 +17,7 @@ mod observer;
 use crate::collector::MemSample;
 use crate::ffi::*;
 use crate::io::{self, Bytes};
-use crate::profiler::{GcStatus, PendingIo, PendingSql, Snapshot};
+use crate::profiler::{CachedFunc, FuncCheck, GcStatus, PendingIo, PendingSql, Snapshot};
 use crate::sql::{self, SqlKind};
 use crate::worker;
 use crate::{clock, profiler};
@@ -110,7 +110,20 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
+/// Names and classification of a function seen for the first time in a request.
+struct Fresh {
+    /// `None` for the top-level script and include/eval frames.
+    name: Option<String>,
+    file: String,
+    decl_line: u32,
+}
+
 /// Called when a PHP function starts executing.
+///
+/// Per function, the name, file and SQL/I/O classification are computed once
+/// per request and cached by `zend_function` address. The cache entry is
+/// validated against the function's name, scope, file and line, because the
+/// engine may reuse the address of a freed closure for another function.
 ///
 /// # Safety
 /// `ex` must be a valid `zend_execute_data` for the function being entered.
@@ -124,14 +137,17 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
     }
 
     let ty = (*func).type_;
-    let fname = zstr((*func).common.function_name);
-    let (file, decl_line) = if is_user_code(ty) {
-        (
-            zstr((*func).op_array.filename).unwrap_or_default(),
-            (*func).op_array.line_start,
-        )
-    } else {
-        (INTERNAL_FILE.to_owned(), 0)
+    let user = is_user_code(ty);
+    let scope = (*func).common.scope;
+    let check = FuncCheck {
+        name: (*func).common.function_name as usize,
+        scope: scope as usize,
+        file: if user {
+            (*func).op_array.filename as usize
+        } else {
+            0
+        },
+        line: if user { (*func).op_array.line_start } else { 0 },
     };
 
     // Line in the caller that made this call.
@@ -146,22 +162,63 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
         0
     };
 
-    let scope = (*func).common.scope;
     let mem = memory_now();
     let now = clock::now_ns();
 
-    // Name known up front for everything except main/include frames.
-    let early_name = match (&fname, scope.is_null()) {
-        (Some(f), false) => Some(match zstr((*scope).name) {
-            Some(c) => format!("{c}::{f}"),
-            None => f.clone(),
-        }),
-        (Some(f), true) => Some(f.clone()),
-        (None, _) => None,
+    let cached = if check.name != 0 {
+        profiler::with_request(|req| {
+            req.func_cache
+                .get(&(func as usize))
+                .copied()
+                .filter(|c| c.check == check)
+        })
+        .flatten()
+    } else {
+        None
     };
 
-    // SQL data is read from the frame before taking the request borrow.
-    let sql_kind = early_name.as_deref().and_then(sql::classify);
+    let (sql_kind, io_op, fresh) = match cached {
+        Some(c) => (c.sql, c.io, None),
+        None => {
+            let fname = zstr((*func).common.function_name);
+            let (file, decl_line) = if user {
+                (
+                    zstr((*func).op_array.filename).unwrap_or_default(),
+                    (*func).op_array.line_start,
+                )
+            } else {
+                (INTERNAL_FILE.to_owned(), 0)
+            };
+            // Name known up front for everything except main/include frames.
+            let name = match (&fname, scope.is_null()) {
+                (Some(f), false) => Some(match zstr((*scope).name) {
+                    Some(c) => format!("{c}::{f}"),
+                    None => f.clone(),
+                }),
+                (Some(f), true) => Some(f.clone()),
+                (None, _) => None,
+            };
+            let sql_kind = name.as_deref().and_then(sql::classify);
+            // File and stream functions are internal; a user function can never
+            // share the exact global name of one.
+            let io_op = if user {
+                None
+            } else {
+                name.as_deref().and_then(io::classify)
+            };
+            (
+                sql_kind,
+                io_op,
+                Some(Fresh {
+                    name,
+                    file,
+                    decl_line,
+                }),
+            )
+        }
+    };
+
+    // Call arguments are read from the frame before taking the request borrow.
     let sql_text = match sql_kind {
         Some(SqlKind::Query | SqlKind::Exec | SqlKind::Prepare) => args::first_string_arg(ex),
         _ => None,
@@ -170,28 +227,39 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
         Some(SqlKind::Execute) => args::this_handle(ex),
         _ => None,
     };
-    // File and stream functions are internal; a user function can never
-    // share the exact global name of one.
-    let io_op = if is_user_code(ty) {
-        None
-    } else {
-        early_name.as_deref().and_then(io::classify)
-    };
     let io_path = match io_op {
         Some(op) if op.path_arg => args::first_string_arg(ex),
         _ => None,
     };
 
     profiler::with_request(|req| {
-        let name = match early_name {
-            Some(n) => n,
-            // No function name: the top-level script, or an include/require/eval.
-            None if req.collector.depth() == 0 => "{main}".to_owned(),
-            // The Observer API does not report includes, so for consistency
-            // across PHP versions they are not recorded on 7.4 either: their
-            // cost is attributed to the including function. Tracked in the
-            // roadmap (phase 3, `zend_include_or_eval`).
-            None => return,
+        let id = match (cached, fresh) {
+            (Some(c), _) => c.id,
+            (None, Some(f)) => {
+                let cacheable = f.name.is_some();
+                let name = match f.name {
+                    Some(n) => n,
+                    // No function name: the top-level script, or an include/require/eval.
+                    None if req.collector.depth() == 0 => "{main}".to_owned(),
+                    // Include frames are not recorded (ADR 0005); their compilation
+                    // is, through the compile_file hook.
+                    None => return,
+                };
+                let id = req.collector.intern(&name, &f.file, f.decl_line);
+                if cacheable && check.name != 0 {
+                    req.func_cache.insert(
+                        func as usize,
+                        CachedFunc {
+                            check,
+                            id,
+                            sql: sql_kind,
+                            io: io_op,
+                        },
+                    );
+                }
+                id
+            }
+            (None, None) => return,
         };
 
         // Resolve the SQL of this call (if it is one) before entering the frame.
@@ -216,11 +284,12 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
         };
 
         let io_call = match io_op {
-            Some(op) if req.settings.io_enabled => Some((name.clone(), op)),
+            Some(op) if req.settings.io_enabled => {
+                Some((req.collector.func(id).key.name.clone(), op))
+            }
             _ => None,
         };
 
-        let id = req.collector.intern(&name, &file, decl_line);
         req.collector.enter(ex as usize, id, call_line, now, mem);
 
         if let Some((function, op)) = io_call {

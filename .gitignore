@@ -55,3 +55,4 @@ cachegrind.out.*
 .idea/
 .vscode/
 .DS_Store
+bench/.build/

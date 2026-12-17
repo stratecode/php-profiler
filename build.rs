@@ -3,11 +3,25 @@
 //!
 //! The PHP installation is discovered through `php-config` (override with the
 //! `PHP_CONFIG` environment variable, e.g. `PHP_CONFIG=/usr/bin/php-config7.4`).
+//!
+//! Cross-builds where libclang is not available (for example Alpine/musl
+//! containers) can skip bindgen: set `PHP_PROFILER_BINDINGS` to a
+//! `zend_bindings.rs` generated earlier for the same PHP version and
+//! `PHP_PROFILER_VERNUM` to its `PHP_VERSION_ID`. See docs/BENCHMARKS.md.
 
 use std::{env, path::PathBuf, process::Command};
 
 /// Minimum supported PHP version (PHP_VERSION_ID).
 const MIN_PHP: u64 = 70400;
+
+fn pregenerated() -> Option<(PathBuf, u64)> {
+    let b = env::var("PHP_PROFILER_BINDINGS").ok()?;
+    let v = env::var("PHP_PROFILER_VERNUM")
+        .expect("PHP_PROFILER_BINDINGS also needs PHP_PROFILER_VERNUM")
+        .parse()
+        .expect("invalid PHP_PROFILER_VERNUM");
+    Some((PathBuf::from(b), v))
+}
 
 fn php_config(arg: &str) -> String {
     let bin = env::var("PHP_CONFIG").unwrap_or_else(|_| "php-config".into());
@@ -22,8 +36,14 @@ fn php_config(arg: &str) -> String {
 fn main() {
     println!("cargo:rerun-if-changed=src/ffi/wrapper.h");
     println!("cargo:rerun-if-env-changed=PHP_CONFIG");
+    println!("cargo:rerun-if-env-changed=PHP_PROFILER_BINDINGS");
+    println!("cargo:rerun-if-env-changed=PHP_PROFILER_VERNUM");
 
-    let vernum: u64 = php_config("--vernum").parse().expect("invalid --vernum");
+    let pre = pregenerated();
+    let vernum: u64 = match &pre {
+        Some((_, v)) => *v,
+        None => php_config("--vernum").parse().expect("invalid --vernum"),
+    };
     assert!(
         vernum >= MIN_PHP,
         "PHP {vernum} is not supported; minimum is {MIN_PHP}"
@@ -47,6 +67,13 @@ fn main() {
         println!("cargo:rustc-cfg=php_has_fibers");
     }
     println!("cargo:rustc-env=PHP_PROFILER_BUILT_FOR_PHP={vernum}");
+
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("zend_bindings.rs");
+    if let Some((path, _)) = pre {
+        println!("cargo:rerun-if-changed={}", path.display());
+        std::fs::copy(&path, &out).expect("cannot copy pre-generated bindings");
+        return;
+    }
 
     let includes: Vec<String> = php_config("--includes")
         .split_whitespace()
@@ -76,7 +103,6 @@ fn main() {
         .generate()
         .expect("bindgen failed to generate Zend bindings");
 
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("zend_bindings.rs");
     bindings
         .write_to_file(out)
         .expect("could not write bindings");

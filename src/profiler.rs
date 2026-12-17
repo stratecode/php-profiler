@@ -56,6 +56,44 @@ pub struct PendingIo {
     pub start_ns: u64,
 }
 
+/// What identifies a function besides its address (see `hooks::on_enter`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FuncCheck {
+    pub name: usize,
+    pub scope: usize,
+    pub file: usize,
+    pub line: u32,
+}
+
+/// Per-request cache entry: everything derived from a `zend_function`.
+#[derive(Clone, Copy, Debug)]
+pub struct CachedFunc {
+    pub check: FuncCheck,
+    pub id: crate::collector::FuncId,
+    pub sql: Option<SqlKind>,
+    pub io: Option<crate::io::IoOp>,
+}
+
+/// Hasher for pointer-sized keys: the default SipHash is needlessly slow here.
+#[derive(Default)]
+pub struct PtrHasher(u64);
+
+impl std::hash::Hasher for PtrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+pub type FuncCache = HashMap<usize, CachedFunc, std::hash::BuildHasherDefault<PtrHasher>>;
+
 /// GC counters of the engine (`zend_gc_get_status`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GcStatus {
@@ -81,6 +119,7 @@ pub struct Request {
     pub io: IoCollector,
     pub pending: Vec<PendingSql>,
     pub pending_io: Vec<PendingIo>,
+    pub func_cache: FuncCache,
     pub start: Snapshot,
     /// Time spent in `gc_collect_cycles`.
     pub gc_ns: u64,
@@ -117,6 +156,7 @@ pub fn start_request(settings: Settings, start: Snapshot) {
             io: IoCollector::new(),
             pending: Vec::new(),
             pending_io: Vec::new(),
+            func_cache: FuncCache::default(),
             start,
             gc_ns: 0,
             statements: HashMap::new(),
