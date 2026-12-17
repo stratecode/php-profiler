@@ -53,15 +53,15 @@ function pp_parse(string $path): array
     $cfn = null;
     $pendingCalls = null;
     foreach (file($path, FILE_IGNORE_NEW_LINES) as $line) {
-        if (str_starts_with($line, 'summary: ')) {
+        if (strpos($line, 'summary: ') === 0) {
             $summary = array_map('intval', explode(' ', substr($line, 9)));
-        } elseif (str_starts_with($line, 'fn=')) {
+        } elseif (strpos($line, 'fn=') === 0) {
             $cur = substr($line, 3);
             $fns[$cur] ??= ['calls' => 0, 'self_time' => 0, 'self_mem' => 0, 'callees' => []];
             $pendingSelf = true;
-        } elseif (str_starts_with($line, 'cfn=')) {
+        } elseif (strpos($line, 'cfn=') === 0) {
             $cfn = substr($line, 4);
-        } elseif (str_starts_with($line, 'calls=')) {
+        } elseif (strpos($line, 'calls=') === 0) {
             $pendingCalls = (int) explode(' ', substr($line, 6))[0];
         } elseif (preg_match('/^(\d+) (\d+) (\d+)$/', $line, $m)) {
             if ($pendingCalls !== null) {
@@ -84,4 +84,16 @@ function pp_consistent(array $p): bool
     $t = array_sum(array_column($p['fns'], 'self_time'));
     $m = array_sum(array_column($p['fns'], 'self_mem'));
     return $p['summary'] === [$t, $m];
+}
+
+/** Sum of calls of all functions whose name starts with $prefix (closures are named differently per PHP version). */
+function pp_calls_prefixed(array $p, string $prefix): int
+{
+    $n = 0;
+    foreach ($p['fns'] as $name => $f) {
+        if (strpos($name, $prefix) === 0) {
+            $n += $f['calls'];
+        }
+    }
+    return $n;
 }

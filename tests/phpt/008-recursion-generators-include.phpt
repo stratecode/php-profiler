@@ -19,7 +19,7 @@ echo $r['out'];
 $p = pp_parse($r['files'][0]);
 // Includes are not recorded as frames (same on every PHP version): the
 // function defined in the included file is attributed to its caller.
-var_dump(count(array_filter(array_keys($p['fns']), fn($n) => str_starts_with($n, 'include'))));
+var_dump(count(array_filter(array_keys($p['fns']), function ($n) { return strpos($n, 'include') === 0; })));
 var_dump($p['fns']['from_include']['calls']);
 var_dump($p['fns']['{main}']['callees']['from_include']);
 var_dump(pp_consistent($p));

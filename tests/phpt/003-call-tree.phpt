@@ -13,7 +13,8 @@ $f = $p['fns'];
 var_dump(isset($f['{main}']));
 var_dump($f['Svc::make']['calls'], $f['Svc::run']['calls'], $f['mid']['calls'], $f['leaf']['calls']);
 var_dump($f['str_repeat']['calls'], $f['strtoupper']['calls']);
-var_dump(isset($f['{closure}']) && $f['{closure}']['calls'] === 1);
+// PHP < 8.4 names closures "{closure}"; 8.4+ uses "{closure:file:line}".
+var_dump(pp_calls_prefixed($p, '{closure'));
 var_dump($f['{main}']['callees']['Svc::make'], $f['{main}']['callees']['Svc::run']);
 var_dump($f['mid']['callees']['leaf']);
 var_dump(pp_consistent($p));
@@ -28,7 +29,7 @@ int(1)
 int(4)
 int(4)
 int(4)
-bool(true)
+int(1)
 int(1)
 int(1)
 int(3)
