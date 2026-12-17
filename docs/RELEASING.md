@@ -50,7 +50,12 @@ binaries attached to the GitHub release; otherwise it builds from source.
    - musl (Alpine) x86_64 and arm64 are built by the `musl` job inside
      `rust:alpine` against the headers of `php:X.Y-cli-alpine`, smoke-tested in that
      image and attached to the same draft release.
-7. Review the draft release assets and notes, then publish it.
+7. Do not create the release by hand. The workflow creates a draft, attaches 30 assets
+   (6 PHP versions x glibc x86_64, glibc arm64, macOS arm64, musl x86_64, musl arm64)
+   and publishes it by itself when all of them are present. If any build fails the
+   release stays a draft: fix the cause and re-run the failed jobs. Immutable
+   releases are enforced, so a release published without its assets is lost for good
+   (that is why `v0.1.0` was skipped).
 8. Packagist picks up the tag automatically. Verify on a clean machine:
    ```bash
    docker run --rm -it php:8.3-cli-bookworm bash      # also try php:8.3-cli-alpine

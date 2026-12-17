@@ -6,6 +6,11 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-17
+
+### Fixed
+- Release workflow: create the draft release itself, attach every binary and publish only when all 30 assets are present. `v0.1.0` was published empty by hand and, because the repository enforces immutable releases, it can never receive assets, so `0.1.1` is the first installable version.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added
