@@ -87,8 +87,8 @@ docker run -v "$PWD/bench/.build/8.3/php_profiler.so:/ext/php_profiler.so:ro" st
 ## Regression guard
 
 CI runs `calls.php` with and without the extension on every PHP version and fails
-if the ratio exceeds 5x (measured: 3.1 to 3.3 on Alpine, about 4 on the Ubuntu
-runner's PHP). The threshold is deliberately loose because shared runners are noisy;
+if the ratio exceeds 5x (measured: 3.1 to 3.3 on Alpine, 2.8 to 3.0 on the first
+GitHub runs for 7.4 and 8.4; a local Ubuntu PHP 8.3 gave about 4). The threshold is deliberately loose because shared runners are noisy;
 it catches order-of-magnitude regressions such as per-call allocation coming back,
 not 10% drifts. Track real changes by re-running the tables above in a PR that
 touches `src/hooks/`, as required by AGENTS.md section 5.
