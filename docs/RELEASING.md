@@ -50,7 +50,11 @@ binaries attached to the GitHub release; otherwise it builds from source.
    - musl (Alpine) x86_64 and arm64 are built by the `musl` job inside
      `rust:alpine` against the headers of `php:X.Y-cli-alpine`, smoke-tested in that
      image and attached to the same draft release.
-7. Do not create the release by hand. The workflow creates a draft, attaches 30 assets
+7. Easiest way, no local clone: Actions tab > "Release binaries for PIE" > Run workflow,
+   branch `main`. The tag is derived from `Cargo.toml` (`v` + version), the run fails if it
+   already exists, and the tag is created at that commit when the release is published.
+   Pushing the tag yourself (step 5) works too.
+   Do not create the release by hand. The workflow creates a draft, attaches 30 assets
    (6 PHP versions x glibc x86_64, glibc arm64, macOS arm64, musl x86_64, musl arm64)
    and publishes it by itself when all of them are present. If any build fails the
    release stays a draft: fix the cause and re-run the failed jobs. Immutable
