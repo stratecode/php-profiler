@@ -5,9 +5,9 @@ application to show **where time, memory, SQL and disk I/O go**, function by
 function, in the spirit of the Xdebug profiler, but standalone, MIT-licensed
 and designed to be cheap enough to eventually run in production.
 
-> **Status: pre-alpha (0.1.0-dev).** Phase 1 is implemented: call tree with wall
-> time and memory per function, exported as cachegrind. SQL, memory analysis and
-> I/O come next. See the [roadmap](docs/ROADMAP.md).
+> **Status: pre-alpha (0.1.0-dev).** Implemented: call tree with wall time and
+> memory per function (cachegrind), and PDO SQL capture with repeated-query
+> detection. Memory analysis and I/O come next. See the [roadmap](docs/ROADMAP.md).
 
 ## Goals
 
@@ -87,8 +87,28 @@ then start the process with `PHP_PROFILER_TRIGGER=<secret>`.
 | `php_profiler.output_dir` | `/tmp` | Where profiles are written |
 | `php_profiler.trigger` | `always` | `always` or `env` |
 | `php_profiler.trigger_value` | empty | Secret for the `env` trigger |
+| `php_profiler.sql` | `1` | Capture PDO SQL calls |
+| `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
+| `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
 
-Do not point `output_dir` at a web-accessible directory: profiles contain file paths.
+### SQL
+
+Every `PDO::query`, `exec`, `prepare` and `PDOStatement::execute` is recorded, whatever
+framework or ORM issued it. Next to the cachegrind file you get
+`sql.<script>.<pid>.<seq>.json`:
+
+```json
+{"kind": "query", "sql": "SELECT name FROM users WHERE id = ?", "count": 3,
+ "total_ns": 18302, "rows": null, "repeated": false,
+ "callers": [{"function": "load_users", "line": 6, "count": 3}]}
+```
+
+`repeated: true` means that one call site ran the query at least
+`sql_repeat_threshold` times, which is the usual signature of an N+1 problem. In the
+cachegrind file each query is a node (`SQL: ...`) under the PDO method that ran it.
+Literals are replaced with `?` and bound parameter values are never recorded.
+
+Do not point `output_dir` at a web-accessible directory: profiles contain file paths and SQL.
 
 ## How it works (short version)
 
