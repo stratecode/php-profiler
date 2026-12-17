@@ -5,15 +5,25 @@
 //! versions. Every lifecycle hook forwards to the `extern "C"` functions below,
 //! where all real logic lives.
 
+pub mod clock;
+pub mod collector;
+pub mod config;
+pub mod export;
 pub mod ffi;
+pub mod hooks;
+pub mod profiler;
 
 use std::ffi::{c_char, c_int};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Extension version, single source of truth: `Cargo.toml`.
 static VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 
 /// `SUCCESS` in the Zend Engine (`zend_result`/`ZEND_RESULT_CODE`).
 const SUCCESS: c_int = 0;
+
+/// Whether `php_profiler.enable` was on at startup (hooks installed).
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 /// Returns the extension version as a NUL-terminated C string.
 #[no_mangle]
@@ -22,8 +32,23 @@ pub extern "C" fn php_profiler_rs_version() -> *const c_char {
 }
 
 /// MINIT: called once per process when the module is loaded.
+///
+/// `enable` is the value of `php_profiler.enable`. When it is off no hook is
+/// installed, so a disabled profiler costs nothing.
+///
+/// # Safety
+/// `enable` must be null or a valid NUL-terminated string.
 #[no_mangle]
-pub extern "C" fn php_profiler_rs_minit(_type: c_int, _module_number: c_int) -> c_int {
+pub unsafe extern "C" fn php_profiler_rs_minit(
+    _type: c_int,
+    _module_number: c_int,
+    enable: *const c_char,
+) -> c_int {
+    if config::parse_bool(config::cstr(enable).as_deref()) {
+        clock::init();
+        hooks::install();
+        INSTALLED.store(true, Ordering::Relaxed);
+    }
     SUCCESS
 }
 
@@ -34,14 +59,39 @@ pub extern "C" fn php_profiler_rs_mshutdown(_type: c_int, _module_number: c_int)
 }
 
 /// RINIT: called at the start of every request.
+///
+/// # Safety
+/// All pointers must be null or valid NUL-terminated strings.
 #[no_mangle]
-pub extern "C" fn php_profiler_rs_rinit(_type: c_int, _module_number: c_int) -> c_int {
+pub unsafe extern "C" fn php_profiler_rs_rinit(
+    _type: c_int,
+    _module_number: c_int,
+    trigger_mode: *const c_char,
+    trigger_value: *const c_char,
+    output_dir: *const c_char,
+) -> c_int {
+    if INSTALLED.load(Ordering::Relaxed) {
+        let trigger = config::parse_trigger(
+            config::cstr(trigger_mode).as_deref(),
+            config::cstr(trigger_value).as_deref(),
+        );
+        let env = std::env::var("PHP_PROFILER_TRIGGER").ok();
+        if trigger.fires(env.as_deref()) {
+            profiler::start_request(&config::cstr(output_dir).unwrap_or_default());
+        }
+    }
     SUCCESS
 }
 
-/// RSHUTDOWN: called at the end of every request.
+/// RSHUTDOWN: called at the end of every request. Writes the profile.
 #[no_mangle]
 pub extern "C" fn php_profiler_rs_rshutdown(_type: c_int, _module_number: c_int) -> c_int {
+    if profiler::is_active() {
+        match profiler::end_request(hooks::memory_for_shutdown()) {
+            Ok(_) => {}
+            Err(e) => eprintln!("php_profiler: {e}"),
+        }
+    }
     SUCCESS
 }
 
@@ -51,9 +101,15 @@ pub extern "C" fn php_profiler_rs_rshutdown(_type: c_int, _module_number: c_int)
 /// Must only be called by the Zend Engine while rendering `phpinfo()`.
 #[no_mangle]
 pub unsafe extern "C" fn php_profiler_rs_minfo(_module: *mut ffi::zend_module_entry) {
+    let state = if INSTALLED.load(Ordering::Relaxed) {
+        c"profiling enabled"
+    } else {
+        c"loaded, profiling disabled (php_profiler.enable=0)"
+    };
     ffi::php_info_print_table_start();
     ffi::php_info_print_table_row(2, c"php_profiler support".as_ptr(), c"enabled".as_ptr());
     ffi::php_info_print_table_row(2, c"Version".as_ptr(), php_profiler_rs_version());
+    ffi::php_info_print_table_row(2, c"State".as_ptr(), state.as_ptr());
     ffi::php_info_print_table_end();
 }
 

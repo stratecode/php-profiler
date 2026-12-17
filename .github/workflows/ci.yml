@@ -79,4 +79,4 @@ jobs:
       - name: Smoke test
         run: php -d extension="$PWD/modules/php_profiler.so" --ri php_profiler
       - name: phpt tests
-        run: make test TESTS=tests/phpt NO_INTERACTION=1 REPORT_EXIT_STATUS=1
+        run: make test TESTS="--show-diff tests/phpt" NO_INTERACTION=1 REPORT_EXIT_STATUS=1

@@ -53,14 +53,24 @@ fn main() {
         .map(str::to_string)
         .collect();
 
-    let bindings = bindgen::Builder::default()
+    let mut builder = bindgen::Builder::default()
         .header("src/ffi/wrapper.h")
         .clang_args(&includes)
         .allowlist_function("php_info_print_table_.*")
-        .allowlist_type("zend_module_entry")
+        .allowlist_function("zend_memory_usage|zend_memory_peak_usage")
+        .allowlist_function("execute_ex|execute_internal")
+        .allowlist_var("zend_execute_ex|zend_execute_internal")
+        .allowlist_type("zend_module_entry|zend_execute_data|zend_function|zend_op_array|zend_string|zend_class_entry|zval")
         .allowlist_var("PHP_VERSION_ID|ZEND_MODULE_API_NO|ZEND_DEBUG|ZTS")
+        .allowlist_var("ZEND_INTERNAL_FUNCTION|ZEND_USER_FUNCTION|ZEND_EVAL_CODE")
         .derive_default(true)
-        .layout_tests(false)
+        .layout_tests(false);
+    if vernum >= 80000 {
+        builder = builder
+            .allowlist_function("zend_observer_fcall_register")
+            .allowlist_type("zend_observer_fcall_.*");
+    }
+    let bindings = builder
         .generate()
         .expect("bindgen failed to generate Zend bindings");
 

@@ -5,8 +5,9 @@ application to show **where time, memory, SQL and disk I/O go**, function by
 function, in the spirit of the Xdebug profiler, but standalone, MIT-licensed
 and designed to be cheap enough to eventually run in production.
 
-> **Status: pre-alpha (0.1.0-dev).** The extension builds and loads on PHP
-> 7.4 to 8.4 but does not profile anything yet. See the [roadmap](docs/ROADMAP.md).
+> **Status: pre-alpha (0.1.0-dev).** Phase 1 is implemented: call tree with wall
+> time and memory per function, exported as cachegrind. SQL, memory analysis and
+> I/O come next. See the [roadmap](docs/ROADMAP.md).
 
 ## Goals
 
@@ -64,8 +65,30 @@ to both `phpize` and `./configure`.
 
 ## Usage
 
-Not available yet. The planned interface (INI settings, output directory,
-per-request triggers) is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+```bash
+# Profile one CLI run
+php -d extension=php_profiler \
+    -d php_profiler.enable=1 \
+    -d php_profiler.output_dir=/tmp/profiles \
+    script.php
+
+# Open the result
+qcachegrind /tmp/profiles/cachegrind.out.script.php.*      # or KCachegrind / Webgrind
+gprof2dot -f callgrind /tmp/profiles/cachegrind.out.* | dot -Tsvg -o profile.svg
+```
+
+For FPM, put the settings in the pool's `php.ini`/`conf.d` file. To profile only
+selected requests set `php_profiler.trigger=env` and `php_profiler.trigger_value=<secret>`,
+then start the process with `PHP_PROFILER_TRIGGER=<secret>`.
+
+| INI setting | Default | Meaning |
+|---|---|---|
+| `php_profiler.enable` | `0` | Master switch, set at startup. `0` installs no hooks (no overhead) |
+| `php_profiler.output_dir` | `/tmp` | Where profiles are written |
+| `php_profiler.trigger` | `always` | `always` or `env` |
+| `php_profiler.trigger_value` | empty | Secret for the `env` trigger |
+
+Do not point `output_dir` at a web-accessible directory: profiles contain file paths.
 
 ## How it works (short version)
 
