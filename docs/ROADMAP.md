@@ -70,10 +70,13 @@ reported on every PHP version.
 
 Goal: trustworthy, installable releases.
 
-- Benchmarks: baseline vs php_profiler vs Xdebug vs SPX on synthetic scripts
-  and a real framework app; overhead tracked in CI to catch regressions
-- speedscope exporter (flame graphs)
-- Release pipeline: prebuilt binaries for the full matrix
+- [x] Benchmarks: baseline vs php_profiler vs Xdebug on synthetic scripts, on the
+  `stratecode/php` images ([BENCHMARKS](BENCHMARKS.md)); overhead guard in CI.
+  Still open: a real framework app, SPX/Blackfire comparison
+- [x] Per-function name cache (overhead of call-heavy code roughly halved)
+- [x] speedscope exporter (flame graphs), opt-in with `php_profiler.speedscope=1` (ADR 0008)
+- [x] Build for Alpine/musl (`bench/build-musl.sh`, bindings can be pre-generated)
+- [ ] Release pipeline: prebuilt binaries for the full matrix
   (PHP x NTS/ZTS x x86_64/arm64 x glibc/musl x Linux/macOS) attached to GitHub
   releases with PIE naming; package published on Packagist
 

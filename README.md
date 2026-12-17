@@ -91,6 +91,7 @@ then start the process with `PHP_PROFILER_TRIGGER=<secret>`.
 | `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
 | `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
 | `php_profiler.io` | `1` | Capture file and stream I/O (`io.*.json`) |
+| `php_profiler.speedscope` | `0` | Also write `speedscope.*.json` (open at [speedscope.app](https://www.speedscope.app)) |
 
 ### Memory, GC and worker trend
 
@@ -105,6 +106,20 @@ Every profiled request also writes `memory.<script>.<pid>.<seq>.json`:
 Includes show up in the call tree as `compile: /path/file.php` nodes. Only the
 compile/load step is measured; with opcache, cache hits are not compiled and
 therefore not shown.
+
+### Flame graphs
+
+With `php_profiler.speedscope=1` each request also writes
+`speedscope.<script>.<pid>.<seq>.json`; drop it on <https://www.speedscope.app>.
+The stacks are reconstructed from the call graph (time is split between the callers
+of a shared function), so they are exact for single-caller paths and an estimate
+elsewhere; see [ADR 0008](docs/adr/0008-speedscope-and-function-cache.md).
+
+### Overhead
+
+About 95 ns per call; 1.1 to 1.6x on typical code, about 3.2x on code made only of
+tiny calls, against 8 to 43x for Xdebug's profiler. Details and how to reproduce on
+the `stratecode/php` images: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### File and stream I/O
 

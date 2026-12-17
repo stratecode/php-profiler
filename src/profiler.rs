@@ -3,7 +3,7 @@
 
 use crate::clock;
 use crate::collector::{Collector, MemSample};
-use crate::export::{cachegrind, json};
+use crate::export::{cachegrind, json, speedscope};
 use crate::io::{IoCollector, IoKind};
 use crate::sql::{SqlCollector, SqlKind};
 use crate::worker;
@@ -20,6 +20,7 @@ pub struct Settings {
     pub keep_literals: bool,
     pub repeat_threshold: u32,
     pub io_enabled: bool,
+    pub speedscope: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +31,7 @@ impl Default for Settings {
             keep_literals: false,
             repeat_threshold: 5,
             io_enabled: true,
+            speedscope: false,
         }
     }
 }
@@ -53,6 +55,26 @@ pub struct PendingIo {
     pub bytes: crate::io::Bytes,
     pub start_ns: u64,
 }
+
+/// What identifies a function besides its address (see `hooks::on_enter`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FuncCheck {
+    pub name: usize,
+    pub scope: usize,
+    pub file: usize,
+    pub line: u32,
+}
+
+/// Per-request cache entry: everything derived from a `zend_function`.
+#[derive(Clone, Copy, Debug)]
+pub struct CachedFunc {
+    pub check: FuncCheck,
+    pub id: crate::collector::FuncId,
+    pub sql: Option<SqlKind>,
+    pub io: Option<crate::io::IoOp>,
+}
+
+pub type FuncCache = crate::hash::FastMap<usize, CachedFunc>;
 
 /// GC counters of the engine (`zend_gc_get_status`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,6 +101,7 @@ pub struct Request {
     pub io: IoCollector,
     pub pending: Vec<PendingSql>,
     pub pending_io: Vec<PendingIo>,
+    pub func_cache: FuncCache,
     pub start: Snapshot,
     /// Time spent in `gc_collect_cycles`.
     pub gc_ns: u64,
@@ -115,6 +138,7 @@ pub fn start_request(settings: Settings, start: Snapshot) {
             io: IoCollector::new(),
             pending: Vec::new(),
             pending_io: Vec::new(),
+            func_cache: FuncCache::default(),
             start,
             gc_ns: 0,
             statements: HashMap::new(),
@@ -131,6 +155,7 @@ pub struct Written {
     pub sql: Option<PathBuf>,
     pub io: Option<PathBuf>,
     pub memory: PathBuf,
+    pub speedscope: Option<PathBuf>,
 }
 
 /// Stops collecting, closes open frames and writes the profile.
@@ -176,6 +201,15 @@ pub fn end_request(end: Snapshot) -> Result<Option<Written>, String> {
         Some(p)
     };
 
+    let ss_path = if req.settings.speedscope {
+        let p = dir.join(format!("speedscope.{stem}.json"));
+        std::fs::write(&p, speedscope::render(&req.collector, &cmd, version))
+            .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        Some(p)
+    } else {
+        None
+    };
+
     let report = json::MemoryReport {
         start: req.start,
         end,
@@ -195,6 +229,7 @@ pub fn end_request(end: Snapshot) -> Result<Option<Written>, String> {
         sql: sql_path,
         io: io_path,
         memory: mem_path,
+        speedscope: ss_path,
     }))
 }
 

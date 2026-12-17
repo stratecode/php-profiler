@@ -10,6 +10,7 @@ pub mod collector;
 pub mod config;
 pub mod export;
 pub mod ffi;
+pub mod hash;
 pub mod hooks;
 pub mod io;
 pub mod profiler;
@@ -76,6 +77,7 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     sql_literals: *const c_char,
     sql_repeat_threshold: *const c_char,
     io: *const c_char,
+    speedscope: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -90,6 +92,7 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
                 config::cstr(sql_literals).as_deref(),
                 config::cstr(sql_repeat_threshold).as_deref(),
                 config::cstr(io).as_deref(),
+                config::cstr(speedscope).as_deref(),
             );
             profiler::start_request(settings, hooks::snapshot());
         }
