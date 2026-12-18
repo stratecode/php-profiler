@@ -135,12 +135,27 @@ pub unsafe extern "C" fn php_profiler_rs_rshutdown(
     query: *const c_char,
     status: c_long,
     content_length: c_long,
+    memory_limit: i64,
+    err_type: c_int,
+    err_msg: *const c_char,
+    err_file: *const c_char,
+    err_line: c_int,
 ) -> c_int {
     if profiler::is_active() {
+        let fatal = config::cstr(err_msg).map(|message| stream::ErrInfo {
+            kind: stream::error_kind(err_type),
+            message,
+            file: config::cstr(err_file),
+            line: err_line,
+        });
+        let ctx = profiler::EndContext {
+            memory_limit,
+            fatal,
+        };
         let http = profiler::stream_http_allowlist().and_then(|allow| {
             hooks::http::capture(method, uri, query, status, content_length, &allow)
         });
-        match profiler::end_request(hooks::snapshot(), http) {
+        match profiler::end_request(hooks::snapshot(), http, ctx) {
             Ok(_) => {}
             Err(e) => eprintln!("php_profiler: {e}"),
         }

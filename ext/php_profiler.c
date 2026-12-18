@@ -112,14 +112,41 @@ static PHP_RINIT_FUNCTION(php_profiler)
         ? SUCCESS : FAILURE;
 }
 
+/* Last error when it was fatal (the request ended on it), else NULL/0. */
+static const char *php_profiler_fatal(int *type, const char **file, int *line)
+{
+    int t = PG(last_error_type);
+    *type = 0;
+    *file = NULL;
+    *line = 0;
+    if (!(t & (E_ERROR | E_CORE_ERROR | E_COMPILE_ERROR)) || PG(last_error_message) == NULL) {
+        return NULL;
+    }
+    *type = t;
+    *line = (int) PG(last_error_lineno);
+#if PHP_VERSION_ID >= 80100 /* zend_string since 8.1, char* before */
+    *file = PG(last_error_file) ? ZSTR_VAL(PG(last_error_file)) : NULL;
+    return ZSTR_VAL(PG(last_error_message));
+#else
+    *file = PG(last_error_file);
+    return PG(last_error_message);
+#endif
+}
+
 static PHP_RSHUTDOWN_FUNCTION(php_profiler)
 {
+    int err_type, err_line;
+    const char *err_file;
+    const char *err_msg = php_profiler_fatal(&err_type, &err_file, &err_line);
+
     return php_profiler_rs_rshutdown(type, module_number,
                                      SG(request_info).request_method,
                                      SG(request_info).request_uri,
                                      SG(request_info).query_string,
                                      (long) SG(sapi_headers).http_response_code,
-                                     (long) SG(request_info).content_length) == 0
+                                     (long) SG(request_info).content_length,
+                                     (long) PG(memory_limit),
+                                     err_type, err_msg, err_file, err_line) == 0
         ? SUCCESS : FAILURE;
 }
 

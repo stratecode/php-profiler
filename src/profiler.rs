@@ -103,6 +103,15 @@ pub struct Snapshot {
     pub rss: Option<u64>,
 }
 
+/// What the C shim knows at RSHUTDOWN besides the HTTP request.
+#[derive(Default)]
+pub struct EndContext {
+    /// `memory_limit` in bytes, -1 when unlimited.
+    pub memory_limit: i64,
+    /// Set when the request ended on a fatal error.
+    pub fatal: Option<crate::stream::ErrInfo>,
+}
+
 pub struct Request {
     pub collector: Collector,
     pub sql: SqlCollector,
@@ -193,6 +202,7 @@ pub struct Written {
 pub fn end_request(
     end: Snapshot,
     http: Option<crate::http::RawHttp>,
+    ctx: EndContext,
 ) -> Result<Option<Written>, String> {
     ACTIVE.with(|a| a.set(false));
     let Some(mut req) = REQUEST.with(|r| r.borrow_mut().take()) else {
@@ -268,6 +278,14 @@ pub fn end_request(
             req: SEQ.load(Ordering::Relaxed),
             wall_ns,
             http: http.as_ref(),
+            mem: Some(crate::stream::MemInfo {
+                peak: end.mem.peak,
+                peak_real: end.real_peak,
+                usage: end.mem.usage,
+                limit: ctx.memory_limit,
+                rss: end.rss,
+            }),
+            error: ctx.fatal.as_ref(),
         };
         let max = match req.settings.stream_max {
             0 => target.default_max(),
@@ -348,7 +366,7 @@ mod tests {
                 call_line: 2,
             });
         });
-        let w = end_request(Snapshot::default(), None)
+        let w = end_request(Snapshot::default(), None, EndContext::default())
             .unwrap()
             .expect("files written");
         assert!(!is_active());
@@ -367,7 +385,9 @@ mod tests {
             let id = r.collector.intern("{main}", "/t/x.php", 0);
             r.collector.enter(1, id, 0, 0, MemSample::default());
         });
-        let w = end_request(Snapshot::default(), None).unwrap().unwrap();
+        let w = end_request(Snapshot::default(), None, EndContext::default())
+            .unwrap()
+            .unwrap();
         assert!(w.sql.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -378,6 +398,9 @@ mod tests {
             settings(Path::new("/nonexistent-should-not-be-created/x")),
             Snapshot::default(),
         );
-        assert_eq!(end_request(Snapshot::default(), None).unwrap(), None);
+        assert_eq!(
+            end_request(Snapshot::default(), None, EndContext::default()).unwrap(),
+            None
+        );
     }
 }

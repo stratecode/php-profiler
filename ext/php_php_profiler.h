@@ -18,7 +18,9 @@ int php_profiler_rs_rinit(int type, int module_number, const char *trigger,
 int php_profiler_rs_rshutdown(int type, int module_number,
                               const char *method, const char *uri,
                               const char *query, long status,
-                              long content_length);
+                              long content_length, long memory_limit,
+                              int err_type, const char *err_msg,
+                              const char *err_file, int err_line);
 void php_profiler_rs_set_route(const char *route);
 void php_profiler_rs_minfo(zend_module_entry *zend_module);
 
