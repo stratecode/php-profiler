@@ -43,6 +43,6 @@ set -e
 cargo build --release --lib --offline
 INC="-I/inc -I/inc/main -I/inc/TSRM -I/inc/Zend -I/inc/ext"
 gcc -fPIC -O2 -DCOMPILE_DL_PHP_PROFILER=1 -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 $INC -Iext -c ext/php_profiler.c -o /out/php_profiler.o
-gcc -shared -o /out/php_profiler.so /out/php_profiler.o target/release/libphp_profiler.a'
+gcc -shared -static-libgcc -o /out/php_profiler.so /out/php_profiler.o target/release/libphp_profiler.a'
 cp "$W/out/php_profiler.so" "$W/php_profiler.so"
 echo "built $W/php_profiler.so (PHP $VERNUM, builder $BUILDER)"
