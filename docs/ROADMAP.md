@@ -1,7 +1,7 @@
 # Roadmap
 
 Each phase ends with a tagged pre-release and must pass CI on the full PHP
-matrix (7.4 to 8.4, NTS, CLI). A phase is done only when its acceptance
+matrix (7.4 to 8.4, NTS and ZTS, CLI). A phase is done only when its acceptance
 criteria are verified by automated tests.
 
 ## Phase 0: Foundations (done in 0.1.0-dev)
