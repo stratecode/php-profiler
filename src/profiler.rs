@@ -93,6 +93,7 @@ pub struct CachedFunc {
     pub sql: Option<SqlKind>,
     pub io: Option<crate::io::IoOp>,
     pub route: Option<crate::route::RouteSource>,
+    pub curl: Option<crate::io::CurlRole>,
 }
 
 pub type FuncCache = crate::hash::FastMap<usize, CachedFunc>;
@@ -137,6 +138,10 @@ pub struct Request {
     pub gc_ns: u64,
     /// `PDOStatement` object handle -> normalised SQL, so `execute()` knows its query.
     pub statements: HashMap<u32, String>,
+    /// cURL handle -> last `CURLOPT_URL`, so `curl_exec` knows its target.
+    pub curl_urls: HashMap<u32, String>,
+    /// `curl_init` calls in flight (frame token, URL argument): the handle is known on return.
+    pub pending_curl: Vec<(usize, Option<String>)>,
     pub settings: Settings,
     /// Route template set by the application through `php_profiler_set_route()`.
     pub route: Option<String>,
@@ -181,6 +186,8 @@ pub fn start_request(settings: Settings, start: Snapshot) {
             start,
             gc_ns: 0,
             statements: HashMap::new(),
+            curl_urls: HashMap::new(),
+            pending_curl: Vec::new(),
             settings,
             route: None,
             route_manual: false,
@@ -280,6 +287,9 @@ pub fn end_request(
             }),
             error: ctx.fatal.as_ref(),
             truncated: req.collector.paths_truncated(),
+            sql: Some(&req.sql),
+            io: Some(&req.io),
+            repeat: req.settings.repeat_threshold,
         };
         let max = match req.settings.stream_max {
             0 => target.default_max(),

@@ -56,7 +56,33 @@ pub fn classify(name: &str) -> Option<IoOp> {
         | "mkdir" | "rmdir" | "touch" | "file_exists" | "is_file" | "is_dir" | "is_readable"
         | "is_writable" | "filesize" | "filemtime" => op(Meta, true, None),
         "fclose" | "fflush" => op(Meta, false, None),
+        // The URL comes from the handle (see `curl_role`), not from an argument.
+        "curl_exec" => op(Read, false, StringLen),
         _ => Option::None,
+    }
+}
+
+/// What a cURL function contributes to the URL of the next `curl_exec`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurlRole {
+    /// `curl_init([$url])`: returns the handle.
+    Init,
+    /// `curl_setopt($ch, $opt, $value)`.
+    SetOpt,
+    /// `curl_setopt_array($ch, $options)`.
+    SetOptArray,
+}
+
+/// `CURLOPT_URL`.
+pub const CURLOPT_URL: i64 = 10002;
+
+/// Maps a cURL function name to the role it plays in tracking a request URL.
+pub fn curl_role(name: &str) -> Option<CurlRole> {
+    match name {
+        "curl_init" => Some(CurlRole::Init),
+        "curl_setopt" => Some(CurlRole::SetOpt),
+        "curl_setopt_array" => Some(CurlRole::SetOptArray),
+        _ => None,
     }
 }
 

@@ -7,6 +7,10 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- Stream: `sql` messages (queries with counts, times, N+1 flag) and `io` messages (files, streams and outgoing cURL requests by URL), announced in the `request` message. `curl_exec` is attributed to the URL set through `curl_init`, `curl_setopt` or `curl_setopt_array`; `curl_multi_*` is not covered.
+- Streamed `request` message carries `mem` (peak, real peak, usage, `memory_limit`, RSS) and, when the request ended on a fatal error such as out-of-memory, `error`.
+- Stream export (`php_profiler.stream`): exact folded stacks per request over UDP, TCP or an NDJSON file, for Vector or the portal. See `docs/INGEST.md`.
+- HTTP request context in the streamed `request` message (method, path, status, size, host, opt-in headers and query keys; credentials never sent) and `php_profiler_set_route()` to report the route template.
 - `php_profiler.max_files` prunes old profiles from `output_dir`.
 - Limits for busy environments: `php_profiler.sample_rate` (secret triggers bypass it), `min_wall_ms` and `max_paths` (request marked `truncated`).
 - Automatic route template for Laravel (`request.http.route`), read from `Illuminate\Routing\Route::$uri`; an explicit `php_profiler_set_route()` wins. Symfony integration snippet in `docs/INGEST.md`.
@@ -17,13 +21,6 @@ All notable changes to this project are documented here. Format based on
 - A write failure in `output_dir` no longer loses the stream and is logged once per process.
 - musl release jobs: link libgcc statically, so the extension loads on Alpine images that do not ship `libgcc_s.so.1` (PHP 7.4/8.0 and arm64 images).
 - `request.error` message on PHP 8.0 (zend_string layout differs from 8.1 for message and file).
-
-### Added
-- Streamed `request` message carries `mem` (peak, real peak, usage, `memory_limit`, RSS) and, when the request ended on a fatal error such as out-of-memory, `error`.
-
-### Added
-- Stream export (`php_profiler.stream`): exact folded stacks per request over UDP, TCP or an NDJSON file, for Vector or the portal. See `docs/INGEST.md`.
-- HTTP request context in the streamed `request` message (method, path, status, size, host, opt-in headers and query keys; credentials never sent) and `php_profiler_set_route()` to report the route template.
 
 ## [0.1.1] - 2026-12-17
 

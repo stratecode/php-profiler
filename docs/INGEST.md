@@ -41,7 +41,19 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 {"v":1,"type":"stacks","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"unit":"ns","samples":[["{main}",25335],["{main};work",496238],["{main};work;md5",450439]]}
 ```
 
-`request`: one per request, sent after its `stacks`.
+`sql`: the request's queries (only if it ran any), one entry per distinct normalised statement, in order of first appearance. Parameters are never sent (statements are normalised; `php_profiler.sql_keep_literals` applies as for the local file). Each entry: `kind` (`query`, `exec`, `prepare`, `execute`), `sql` (cut at 1024 bytes), `count`, `errors`, `total_ns`, `max_ns`, `rows` (affected rows, `null` unless `exec`), `repeated` (some call site made at least `sql_repeat_threshold` calls: the N+1 flag) and `callers` (the 3 busiest `{function,line,count}`). Many queries span several `sql` messages, each self-contained.
+
+```json
+{"v":1,"type":"sql","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"queries":[{"kind":"execute","sql":"INSERT INTO t VALUES (?, ?)","count":6,"errors":0,"total_ns":410000,"max_ns":90000,"rows":null,"repeated":true,"callers":[{"function":"Repo::save","line":14,"count":6}]}]}
+```
+
+`io`: file and stream I/O, including outgoing cURL requests (only if there was any). `ops` mixes two entry kinds: `{"function":...}` (totals per PHP function, e.g. `file_get_contents`, `curl_exec`) and `{"path":...}` (the 100 slowest paths or URLs); both carry `calls`, `errors`, `time_ns`, `bytes_read`, `bytes_written`. URLs lose credentials, query string and fragment. `curl_exec` is attributed to the URL last set with `curl_init($url)`, `curl_setopt(CURLOPT_URL)` or `curl_setopt_array`; `bytes_read` is the body length only with `CURLOPT_RETURNTRANSFER` (otherwise the body goes to output and counts 0). **Not covered:** `curl_multi_*` and redirects (the URL is the first one), SQL through a driver other than PDO.
+
+```json
+{"v":1,"type":"io","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"ops":[{"function":"curl_exec","calls":2,"errors":1,"time_ns":1754081,"bytes_read":6,"bytes_written":0},{"path":"https://api.example.com/v1/users","calls":1,"errors":0,"time_ns":940807,"bytes_read":412,"bytes_written":0}]}
+```
+
+`request`: one per request, sent last (after its `stacks`, `sql` and `io`). When there are queries or I/O it carries `"sql":{"calls","time_ns","messages"}` and `"io":{calls,errors,time_ns,bytes_read,bytes_written,"messages"}`: totals plus how many `sql`/`io` messages were sent, so a receiver can detect loss like with `datagrams`.
 
 ```json
 {"v":1,"type":"request","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"wall_ns":1423909,"datagrams":1,"http":{"method":"POST","path":"/orders/42","status":500,"route":"/orders/{id}","content_length":3,"host":"shop.test","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}},"mem":{"peak_bytes":34227728,"peak_real_bytes":67108864,"usage_bytes":34220152,"limit_bytes":67108864,"rss_bytes":70176768},"error":{"type":"E_ERROR","message":"Allowed memory size of 67108864 bytes exhausted (tried to allocate 2097152 bytes)","file":"/app/report.php","line":6}}
@@ -55,7 +67,7 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 
 - `mem` is present on every request: `peak_bytes` (`memory_get_peak_usage(false)`), `peak_real_bytes` (`memory_get_peak_usage(true)`, the figure `memory_limit` is checked against; in a long-lived worker it can still include an earlier, larger request), `usage_bytes` (at the end of the request), `limit_bytes` (`memory_limit`, `-1` unlimited) and `rss_bytes` (process RSS, Linux only, omitted when unknown).
 - `error` is present only when the request **ended on a fatal error** (`E_ERROR`, `E_CORE_ERROR`, `E_COMPILE_ERROR`), read from the engine's last error at shutdown: `type`, `message` (cut at 512 bytes), `file`, `line`. An out-of-memory kill shows up as `E_ERROR` with a message starting `Allowed memory size of N bytes exhausted`. Uncaught exceptions are also reported as `E_ERROR`. The message can contain data from the request, so treat it like a log line. **CLI limitation before PHP 8.2:** the CLI exits on an out-of-memory fatal without running module shutdown (observed on 7.4: plain PHP exits with status 1 and no RSHUTDOWN runs; the CI also shows no profile on 8.0 and 8.1), so such a CLI run produces no profile. Under PHP-FPM the OOM is reported on 7.4 too (tested); web requests are what the `request.error` field is for. A SIGKILL by the kernel OOM killer leaves no PHP error and no message at all.
-- The `request` message must fit one datagram: if `http` + `mem` + `error` exceed the size limit, `http` is dropped first, then `error`. `mem` is never dropped.
+- The `request` message must fit one datagram: if `http` + `mem` + `error` + the `sql`/`io` totals exceed the size limit, `http` is dropped first, then `error`, then the `sql`/`io` totals. `mem` is never dropped.
 
 ### HTTP context and privacy
 
@@ -143,6 +155,7 @@ defined there, not here.
 ## What is verified
 
 - `cargo test` and phpt 023/024: the stacks of a request, over `file` and TCP, add up to `wall_ns` and (within 2%) to the cachegrind summary; every message of a request shares one `ts_ms`; a dead TCP collector does not fail the request; the HTTP block has the expected fields and no secret (`Authorization`, `Cookie`, the trigger value, query values) appears anywhere in the output. HTTP capture was tested on the PHP built-in server.
+- phpt 030: `sql` and `io` messages carry the queries (with the N+1 flag), files and the four ways of giving cURL a URL (init, setopt, setopt_array, refused connection); credentials and query strings in URLs and statement parameters never appear. Run on 8.3 and, with the musl build, on 7.4 (cURL handles are resources there).
 - Real Vector 0.64: TCP and file sources received the messages intact.
 - Real PHP-FPM (`tests/fpm/run.sh VER`, also in CI): nginx and 8 static workers in Docker, 123 concurrent requests (database route, exception, slow, out-of-memory); every request produced exactly one consistent profile, with the right `http` block, header, route and OOM flag, and no mixing between workers. The same was run by hand against a stock Laravel application (193 requests, 8 parallel: 193 profiles, 3 OOM flagged). Cookie and query triggers also work under FPM.
 - **Not verified:** automatic `route` from a framework (see ROADMAP), behaviour with several threads (ZTS), UDP behaviour on a real network.
