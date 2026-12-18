@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Added
+- `tests/fpm/run.sh`: real PHP-FPM test (nginx + 8 workers, concurrent requests) in Docker, run in CI on 7.4, 8.0, 8.3 and 8.4.
+
 ### Fixed
 - musl release jobs: link libgcc statically, so the extension loads on Alpine images that do not ship `libgcc_s.so.1` (PHP 7.4/8.0 and arm64 images).
 - `request.error` message on PHP 8.0 (zend_string layout differs from 8.1 for message and file).
