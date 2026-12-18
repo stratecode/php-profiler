@@ -98,6 +98,8 @@ the process with `PHP_PROFILER_TRIGGER=<secret>`. The modes can be combined
 (`env,cookie,query`); the secret is compared in constant time and an empty secret never
 matches. Without `trigger_value` every mode except `always` is inert.
 
+Full reference (accepted values, when each is read, portal example): [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
 | INI setting | Default | Meaning |
 |---|---|---|
 | `php_profiler.enable` | `0` | Master switch, set at startup. `0` installs no hooks (no overhead) |
@@ -186,6 +188,7 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the
 ## Documentation
 
 - [Roadmap](docs/ROADMAP.md): phases and acceptance criteria
+- [Configuration reference](docs/CONFIGURATION.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Decision records](docs/adr/)
 - [Releasing with PIE](docs/RELEASING.md)

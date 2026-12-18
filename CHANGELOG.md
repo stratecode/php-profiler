@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Documentation
+- `docs/CONFIGURATION.md`: reference for every php.ini directive and environment variable, with a portal example. Fixes the `sql_keep_literals` name in `docs/INGEST.md` (the directive is `sql_literals`).
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
