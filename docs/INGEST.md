@@ -53,7 +53,13 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 {"v":1,"type":"io","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"ops":[{"function":"curl_exec","calls":2,"errors":1,"time_ns":1754081,"bytes_read":6,"bytes_written":0},{"path":"https://api.example.com/v1/users","calls":1,"errors":0,"time_ns":940807,"bytes_read":412,"bytes_written":0}]}
 ```
 
-`request`: one per request, sent last (after its `stacks`, `sql` and `io`). When there are queries or I/O it carries `"sql":{"calls","time_ns","messages"}` and `"io":{calls,errors,time_ns,bytes_read,bytes_written,"messages"}`: totals plus how many `sql`/`io` messages were sent, so a receiver can detect loss like with `datagrams`.
+`symbols`: where the functions of the stacks are declared, so a receiver can show `Class::method`, file and line. One entry per user function: `n` (the exact frame text used in `stacks`), `f` (declaration file) and `l` (line where it starts). Internal functions, `{main}`, `compile: ...` and `SQL ...` frames have none. To keep datagrams small a worker process sends each function **once** and repeats everything every 1000 requests (and after it restarts), so a receiver must keep the latest known location per `(app, n)` and treat a missing symbol as "unknown". The same `n` declared in two files yields two entries.
+
+```json
+{"v":1,"type":"symbols","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"fns":[{"n":"App\\Repo::find","f":"/var/www/src/Repo.php","l":7}]}
+```
+
+`request`: one per request, sent last (after its `stacks`, `symbols`, `sql` and `io`). When there are queries or I/O it carries `"sql":{"calls","time_ns","messages"}` and `"io":{calls,errors,time_ns,bytes_read,bytes_written,"messages"}`: totals plus how many `sql`/`io` messages were sent, so a receiver can detect loss like with `datagrams`.
 
 ```json
 {"v":1,"type":"request","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"wall_ns":1423909,"datagrams":1,"http":{"method":"POST","path":"/orders/42","status":500,"route":"/orders/{id}","content_length":3,"host":"shop.test","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}},"mem":{"peak_bytes":34227728,"peak_real_bytes":67108864,"usage_bytes":34220152,"limit_bytes":67108864,"rss_bytes":70176768},"error":{"type":"E_ERROR","message":"Allowed memory size of 67108864 bytes exhausted (tried to allocate 2097152 bytes)","file":"/app/report.php","line":6}}
@@ -71,7 +77,7 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 
 ### HTTP context and privacy
 
-Defaults are safe (AGENTS.md section 6): method, path **without** query string, status, size and `Host`.
+Defaults are safe (AGENTS.md section 6): method, path **without** query string (the web server's `REQUEST_URI`, not the script: under PHP-FPM the engine reports `/index.php` for every route behind a front controller), status, size and `Host`.
 
 - The query string is opt-in (`http_query`). The trigger parameter `PHP_PROFILER` is always removed from it.
 - Headers are opt-in by allowlist. These are **never** sent, even if listed: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token`, `x-csrf-token`, `x-xsrf-token`. Values are cut at 256 bytes. Names are lowercase.

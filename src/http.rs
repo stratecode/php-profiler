@@ -121,9 +121,20 @@ fn without_trigger(query: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Path of a request target: no query string or fragment, and no scheme and
+/// authority when the client sent the absolute form (`GET http://h/p HTTP/1.1`).
+fn request_path(uri: &str) -> String {
+    let t = uri.split(['?', '#']).next().unwrap_or("");
+    let t = match t.split_once("://") {
+        Some((scheme, rest)) if !scheme.contains('/') => rest.find('/').map_or("/", |i| &rest[i..]),
+        _ => t,
+    };
+    t.to_owned()
+}
+
 impl HttpInfo {
     pub fn from_raw(raw: RawHttp, mode: QueryMode) -> HttpInfo {
-        let path = raw.uri.split('?').next().unwrap_or("").to_owned();
+        let path = request_path(&raw.uri);
         let pairs = without_trigger(&raw.query);
         let (query, query_keys) = match mode {
             QueryMode::Off => (None, None),
@@ -255,6 +266,16 @@ mod tests {
         assert!(h.headers[0].1.is_char_boundary(h.headers[0].1.len()));
         assert_eq!(QueryMode::parse(Some(" KEYS ")), QueryMode::Keys);
         assert_eq!(QueryMode::parse(Some("other")), QueryMode::Off);
+    }
+
+    #[test]
+    fn path_handles_absolute_form_and_fragments() {
+        assert_eq!(request_path("/a/b?x=1"), "/a/b");
+        assert_eq!(request_path("http://shop.test:8080/a/b?x=1"), "/a/b");
+        assert_eq!(request_path("https://shop.test"), "/");
+        assert_eq!(request_path("/redirect?u=http://evil/x"), "/redirect");
+        assert_eq!(request_path("/a#frag"), "/a");
+        assert_eq!(request_path(""), "");
     }
 
     #[test]

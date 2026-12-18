@@ -224,6 +224,48 @@ pub fn set_detected_route(route: &str) {
     });
 }
 
+/// Requests after which a process sends its symbols again, so that a collector
+/// that lost the first datagrams or was restarted catches up.
+const SYMBOL_RESEND_EVERY: u64 = 1000;
+
+static SENT_SYMBOLS: std::sync::Mutex<Option<std::collections::HashSet<u64>>> =
+    std::sync::Mutex::new(None);
+
+/// Declaration sites of this request's user functions that the process has not
+/// sent yet. Functions without a file (internal ones), `{main}` and the
+/// synthetic `compile:` / `SQL` frames have none to report.
+fn new_symbols(c: &Collector) -> Vec<crate::stream::Symbol> {
+    use std::hash::{Hash, Hasher};
+    let Ok(mut guard) = SENT_SYMBOLS.lock() else {
+        return Vec::new();
+    };
+    let seen = guard.get_or_insert_with(Default::default);
+    if SEQ.load(Ordering::Relaxed) % SYMBOL_RESEND_EVERY == 0 {
+        seen.clear();
+    }
+    let mut out = Vec::new();
+    for (_, info, _) in c.functions() {
+        let (name, file) = (&info.key.name, &info.key.file);
+        if file.is_empty()
+            || name == "{main}"
+            || name.starts_with("compile: ")
+            || name.starts_with("SQL")
+        {
+            continue;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (name, file, info.line).hash(&mut h);
+        if seen.insert(h.finish()) {
+            out.push(crate::stream::Symbol {
+                name: name.clone(),
+                file: file.clone(),
+                line: info.line,
+            });
+        }
+    }
+    out
+}
+
 /// Files written for one request.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Written {
@@ -271,6 +313,7 @@ pub fn end_request(
             h.route = req.route.clone();
             h
         });
+        let symbols = new_symbols(&req.collector);
         let meta = crate::stream::Meta {
             app,
             host: crate::stream::hostname(),
@@ -290,6 +333,7 @@ pub fn end_request(
             sql: Some(&req.sql),
             io: Some(&req.io),
             repeat: req.settings.repeat_threshold,
+            symbols: &symbols,
         };
         let max = match req.settings.stream_max {
             0 => target.default_max(),
