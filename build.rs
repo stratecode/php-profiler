@@ -84,7 +84,7 @@ fn main() {
         .header("src/ffi/wrapper.h")
         .clang_args(&includes)
         .allowlist_function("php_info_print_table_.*")
-        .allowlist_function("zend_memory_usage|zend_memory_peak_usage|zend_gc_get_status")
+        .allowlist_function("zend_memory_usage|zend_memory_peak_usage|zend_gc_get_status|zend_read_property")
         .allowlist_var("zend_compile_file|gc_collect_cycles")
         .allowlist_function("execute_ex|execute_internal")
         .allowlist_var("zend_execute_ex|zend_execute_internal")

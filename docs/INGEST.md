@@ -49,15 +49,20 @@ Defaults are safe (AGENTS.md section 6): method, path **without** query string, 
 
 - The query string is opt-in (`http_query`). The trigger parameter `PHP_PROFILER` is always removed from it.
 - Headers are opt-in by allowlist. These are **never** sent, even if listed: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token`, `x-csrf-token`, `x-xsrf-token`. Values are cut at 256 bytes. Names are lowercase.
-- **Route template.** PHP has no framework-independent way to know `/orders/{id}`, so the application states it:
+- **Route template.** `route` is the framework's template (`/orders/{id}`), not the URL.
+  - **Laravel: automatic.** The extension reads `Illuminate\Routing\Route::$uri` when the route runs (verified on a stock Laravel app under PHP-FPM). Nothing to install.
+  - **Anything else: one call.** `php_profiler_set_route('/orders/{id}')` from your code; it always wins over detection. Symfony, with the real `HttpKernel`/`RouterListener`/`UrlMatcher` components (the full-stack FrameworkBundle was not tried):
 
-  ```php
-  if (function_exists('php_profiler_set_route')) {
-      php_profiler_set_route('/orders/{id}');   // e.g. from a Laravel/Symfony listener
-  }
-  ```
+    ```php
+    $dispatcher->addListener(KernelEvents::REQUEST, function (RequestEvent $e) use ($routes) {
+        $name = $e->getRequest()->attributes->get('_route');
+        if ($name && function_exists('php_profiler_set_route') && ($r = $routes->get($name))) {
+            php_profiler_set_route($r->getPath());   // with FrameworkBundle: $router->getRouteCollection()
+        }
+    }, -64); // after RouterListener (priority 32)
+    ```
 
-  Without it `route` is `null` and the receiver groups by `path`. Framework integrations (Laravel `Route::current()->uri()`, Symfony `_route` attribute) are not shipped yet.
+  - Without either, `route` is `null` and the receiver groups by `path`.
 
 ## Transports and what is lossless
 

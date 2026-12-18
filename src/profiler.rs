@@ -80,6 +80,7 @@ pub struct CachedFunc {
     pub id: crate::collector::FuncId,
     pub sql: Option<SqlKind>,
     pub io: Option<crate::io::IoOp>,
+    pub route: Option<crate::route::RouteSource>,
 }
 
 pub type FuncCache = crate::hash::FastMap<usize, CachedFunc>;
@@ -127,6 +128,8 @@ pub struct Request {
     pub settings: Settings,
     /// Route template set by the application through `php_profiler_set_route()`.
     pub route: Option<String>,
+    /// True once the application set the route itself; detection then stays out of the way.
+    pub route_manual: bool,
 }
 
 thread_local! {
@@ -168,6 +171,7 @@ pub fn start_request(settings: Settings, start: Snapshot) {
             statements: HashMap::new(),
             settings,
             route: None,
+            route_manual: false,
         })
     });
     ACTIVE.with(|a| a.set(true));
@@ -186,7 +190,19 @@ pub fn stream_http_allowlist() -> Option<Vec<String>> {
 
 /// Records the route template (`/orders/{id}`) of the current request.
 pub fn set_route(route: &str) {
-    with_request(|r| r.route = Some(route.chars().take(256).collect()));
+    with_request(|r| {
+        r.route = Some(route.chars().take(256).collect());
+        r.route_manual = true;
+    });
+}
+
+/// Route found by framework detection; ignored when the application set one.
+pub fn set_detected_route(route: &str) {
+    with_request(|r| {
+        if !r.route_manual {
+            r.route = Some(route.chars().take(256).collect());
+        }
+    });
 }
 
 /// Files written for one request.

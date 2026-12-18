@@ -19,6 +19,7 @@ use crate::collector::MemSample;
 use crate::ffi::*;
 use crate::io::{self, Bytes};
 use crate::profiler::{CachedFunc, FuncCheck, GcStatus, PendingIo, PendingSql, Snapshot};
+use crate::route::{self, RouteSource};
 use crate::sql::{self, SqlKind};
 use crate::worker;
 use crate::{clock, profiler};
@@ -113,6 +114,13 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
+/// Records the route template a framework function holds, unless the app set one.
+unsafe fn route_hint(ex: *mut zend_execute_data, src: RouteSource) {
+    if let Some(raw) = args::this_string_prop(ex, src.property()) {
+        profiler::set_detected_route(&src.template(&raw));
+    }
+}
+
 /// Names and classification of a function seen for the first time in a request.
 struct Fresh {
     /// `None` for the top-level script and include/eval frames.
@@ -180,8 +188,8 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
         None
     };
 
-    let (sql_kind, io_op, fresh) = match cached {
-        Some(c) => (c.sql, c.io, None),
+    let (sql_kind, io_op, route_src, fresh) = match cached {
+        Some(c) => (c.sql, c.io, c.route, None),
         None => {
             let fname = zstr((*func).common.function_name);
             let (file, decl_line) = if user {
@@ -209,9 +217,15 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
             } else {
                 name.as_deref().and_then(io::classify)
             };
+            let route_src = if user {
+                name.as_deref().and_then(route::classify)
+            } else {
+                None
+            };
             (
                 sql_kind,
                 io_op,
+                route_src,
                 Some(Fresh {
                     name,
                     file,
@@ -230,6 +244,9 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
         Some(SqlKind::Execute) => args::this_handle(ex),
         _ => None,
     };
+    if let Some(src) = route_src {
+        route_hint(ex, src);
+    }
     let io_path = match io_op {
         Some(op) if op.path_arg => args::first_string_arg(ex),
         _ => None,
@@ -257,6 +274,7 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
                             id,
                             sql: sql_kind,
                             io: io_op,
+                            route: route_src,
                         },
                     );
                 }

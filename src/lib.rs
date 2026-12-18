@@ -15,6 +15,7 @@ pub mod hooks;
 pub mod http;
 pub mod io;
 pub mod profiler;
+pub mod route;
 pub mod sql;
 pub mod stream;
 pub mod worker;

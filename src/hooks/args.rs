@@ -43,6 +43,47 @@ pub unsafe fn this_handle(ex: *mut zend_execute_data) -> Option<u32> {
     }
 }
 
+/// String value of the property `name` of `$this` in a method frame (`None` if
+/// the frame has no object, or the property is missing or not a string).
+///
+/// # Safety
+/// `ex` must be a valid frame. The property must be declared by the class: reading
+/// an undeclared one could run the object's `__get`.
+pub unsafe fn this_string_prop(
+    ex: *mut zend_execute_data,
+    name: &std::ffi::CStr,
+) -> Option<String> {
+    let this = std::ptr::addr_of_mut!((*ex).This);
+    if ztype(this) != IS_OBJECT || (*this).value.obj.is_null() {
+        return None;
+    }
+    let obj = (*this).value.obj;
+    let mut rv: zval = std::mem::zeroed();
+    // SAFETY: `this` is a live object; `rv` is only used by the engine for magic getters.
+    #[cfg(php8)]
+    let p = zend_read_property(
+        (*obj).ce,
+        obj,
+        name.as_ptr(),
+        name.to_bytes().len(),
+        Default::default(),
+        &mut rv,
+    );
+    #[cfg(php7)]
+    let p = zend_read_property(
+        (*obj).ce,
+        this,
+        name.as_ptr(),
+        name.to_bytes().len(),
+        Default::default(),
+        &mut rv,
+    );
+    if p.is_null() || ztype(p) != IS_STRING {
+        return None;
+    }
+    zstr((*p).value.str_)
+}
+
 /// What a PDO call returned.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ret {
