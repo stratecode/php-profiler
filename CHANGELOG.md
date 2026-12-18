@@ -8,6 +8,7 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 - Automatic route template for Laravel (`request.http.route`), read from `Illuminate\Routing\Route::$uri`; an explicit `php_profiler_set_route()` wins. Symfony integration snippet in `docs/INGEST.md`.
+- `tests/fpm/run.sh`: real PHP-FPM test (nginx + 8 workers, concurrent requests) in Docker, run in CI on 7.4, 8.0, 8.3 and 8.4.
 
 ### Fixed
 - musl release jobs: link libgcc statically, so the extension loads on Alpine images that do not ship `libgcc_s.so.1` (PHP 7.4/8.0 and arm64 images).
