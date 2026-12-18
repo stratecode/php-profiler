@@ -76,9 +76,12 @@ pub struct RequestInput<'a> {
 
 impl Trigger {
     pub fn fires(&self, input: &RequestInput) -> bool {
-        if self.always {
-            return true;
-        }
+        self.always || self.fires_explicit(input)
+    }
+
+    /// True when the request carries the secret (env, cookie or query). Such
+    /// requests are never sampled out.
+    pub fn fires_explicit(&self, input: &RequestInput) -> bool {
         // An empty secret must never match: it would profile everything.
         if self.secret.is_empty() {
             return false;
@@ -129,8 +132,42 @@ fn pair_matches(raw: &str, sep: char, secret: &[u8]) -> bool {
     })
 }
 
-/// Builds the per-request settings from raw INI strings. Invalid values fall
-/// back to safe defaults (literals redacted, threshold 5).
+pub fn with_limits(
+    mut base: Settings,
+    sample_rate: Option<&str>,
+    min_wall_ms: Option<&str>,
+    max_paths: Option<&str>,
+    max_files: Option<&str>,
+) -> Settings {
+    if let Some(r) = sample_rate.and_then(|v| v.trim().parse::<f64>().ok()) {
+        // Out-of-range or NaN values mean "profile everything": never silently drop data.
+        base.sample_permille = if (0.0..=1.0).contains(&r) {
+            (r * 1000.0).round() as u32
+        } else {
+            1000
+        };
+    }
+    if let Some(ms) = min_wall_ms.and_then(|v| v.trim().parse::<f64>().ok()) {
+        if ms > 0.0 {
+            base.min_wall_ns = (ms * 1_000_000.0) as u64;
+        }
+    }
+    if let Some(n) = max_paths.and_then(|v| v.trim().parse::<usize>().ok()) {
+        if n > 0 {
+            base.max_paths = n;
+        }
+    }
+    base.max_files = max_files
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    base
+}
+
+/// Whether a request is kept at `permille` thousandths, given a random number.
+pub fn sampled(permille: u32, random: u64) -> bool {
+    permille >= 1000 || (random % 1000) < u64::from(permille)
+}
+
 /// Applies the streaming and HTTP-context INI values on top of `base`.
 /// `env_udp` is the `PHP_PROFILER_UDP=host:port` alias, used when the INI is empty.
 pub fn with_stream(
@@ -154,6 +191,8 @@ pub fn with_stream(
     base
 }
 
+/// Builds the per-request settings from raw INI strings. Invalid values fall
+/// back to safe defaults (literals redacted, threshold 5).
 pub fn parse_settings(
     output_dir: Option<&str>,
     sql: Option<&str>,
@@ -314,5 +353,45 @@ mod tests {
         // The INI wins over the environment alias.
         let s = with_stream(d, Some("file"), None, None, None, Some("vector:9000"));
         assert_eq!(s.stream, Some(crate::stream::Target::File));
+    }
+
+    #[test]
+    fn limits_parse_and_fall_back_safely() {
+        let d = Settings::default();
+        let s = with_limits(d.clone(), Some("0.25"), Some("1.5"), Some("100"), Some("7"));
+        assert_eq!(
+            (s.sample_permille, s.min_wall_ns, s.max_paths),
+            (250, 1_500_000, 100)
+        );
+        for bad in ["2", "-1", "x", "NaN"] {
+            assert_eq!(
+                with_limits(d.clone(), Some(bad), None, None, None).sample_permille,
+                1000,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            with_limits(d.clone(), None, Some("-3"), Some("0"), Some("x")).max_paths,
+            d.max_paths
+        );
+    }
+
+    #[test]
+    fn sampling_is_exact_at_the_edges_and_proportional_in_between() {
+        assert!((0..1000).all(|r| sampled(1000, r)));
+        assert!((0..1000).all(|r| !sampled(0, r)));
+        assert_eq!((0..1000u64).filter(|&r| sampled(250, r)).count(), 250);
+    }
+
+    #[test]
+    fn explicit_trigger_is_separate_from_always() {
+        let t = parse_trigger(Some("always,query"), Some("s"));
+        let none = RequestInput::default();
+        let hit = RequestInput {
+            query: Some("PHP_PROFILER=s"),
+            ..Default::default()
+        };
+        assert!(t.fires(&none) && !t.fires_explicit(&none));
+        assert!(t.fires_explicit(&hit));
     }
 }

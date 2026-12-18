@@ -98,6 +98,9 @@ struct PathNode {
 
 const NO_NODE: u32 = u32::MAX;
 
+/// Frames kept per streamed stack (innermost first); see [`Collector::folded`].
+pub const MAX_STACK_DEPTH: usize = 128;
+
 struct Parked {
     stack: Vec<Frame>,
     since_ns: u64,
@@ -122,6 +125,9 @@ pub struct Collector {
     track_paths: bool,
     nodes: Vec<PathNode>,
     node_index: crate::hash::FastMap<(u32, FuncId), u32>,
+    /// Most trie nodes kept; deeper new paths are folded into their parent.
+    max_nodes: usize,
+    paths_truncated: bool,
     /// Number of `leave` events that did not match any open frame.
     pub unmatched_leaves: u64,
 }
@@ -133,11 +139,22 @@ impl Collector {
 
     /// Also records exact call paths (see [`Collector::folded`]). Costs one hash
     /// lookup per call, so it is off unless a stream target is configured.
-    pub fn with_paths() -> Self {
+    pub fn with_paths(max_nodes: usize) -> Self {
         Collector {
             track_paths: true,
+            max_nodes,
             ..Self::default()
         }
+    }
+
+    /// True if the path cap was hit and some paths were folded into their parent.
+    pub fn paths_truncated(&self) -> bool {
+        self.paths_truncated
+    }
+
+    /// Sum of the exclusive time of every function (the wall time of the profile).
+    pub fn total_self_ns(&self) -> u64 {
+        self.stats.iter().map(|s| s.exclusive.time_ns).sum()
     }
 
     /// Returns the id of the function, registering it if it is new.
@@ -203,6 +220,10 @@ impl Collector {
     fn path_node(&mut self, parent: u32, func: FuncId) -> u32 {
         if let Some(&n) = self.node_index.get(&(parent, func)) {
             return n;
+        }
+        if self.nodes.len() >= self.max_nodes && parent != NO_NODE {
+            self.paths_truncated = true;
+            return parent;
         }
         let n = self.nodes.len() as u32;
         self.nodes.push(PathNode {
@@ -348,17 +369,42 @@ impl Collector {
     /// Exact folded stacks (`a;b;c`, root first) with their self time in ns, one
     /// per distinct call path. Empty unless the collector was built with
     /// [`Collector::with_paths`].
+    ///
+    /// A stack deeper than [`MAX_STACK_DEPTH`] keeps its innermost frames behind a
+    /// `...` marker, and the paths that collapse into the same text are summed.
+    /// Without the cap a 20,000-deep recursion costs quadratic time and hundreds
+    /// of megabytes.
     pub fn folded(&self) -> Vec<(String, u64)> {
-        let mut out = Vec::with_capacity(self.nodes.len());
+        let mut out: Vec<(String, u64)> = Vec::with_capacity(self.nodes.len());
+        let mut merged: HashMap<String, usize> = HashMap::new();
         for n in self.nodes.iter().filter(|n| n.self_ns > 0) {
             let mut names: Vec<&str> = Vec::new();
             let mut cur = Some(n);
+            let mut cut = false;
             while let Some(x) = cur {
+                if names.len() == MAX_STACK_DEPTH {
+                    cut = true;
+                    break;
+                }
                 names.push(self.funcs[x.func].key.name.as_str());
                 cur = (x.parent != NO_NODE).then(|| &self.nodes[x.parent as usize]);
             }
+            if cut {
+                names.push("...");
+            }
             names.reverse();
-            out.push((names.join(";"), n.self_ns));
+            let stack = names.join(";");
+            if cut {
+                match merged.get(&stack) {
+                    Some(&i) => out[i].1 = out[i].1.saturating_add(n.self_ns),
+                    None => {
+                        merged.insert(stack.clone(), out.len());
+                        out.push((stack, n.self_ns));
+                    }
+                }
+            } else {
+                out.push((stack, n.self_ns));
+            }
         }
         out
     }
@@ -450,7 +496,7 @@ mod tests {
     #[test]
     fn folded_stacks_are_exact_per_call_path() {
         // main(0..100) -> a(10..60) -> b(20..40); main -> b(70..80)
-        let mut c = Collector::with_paths();
+        let mut c = Collector::with_paths(usize::MAX);
         let main = c.intern("{main}", "/x.php", 0);
         let a = c.intern("a", "/x.php", 1);
         let b = c.intern("b", "/x.php", 2);
@@ -487,7 +533,7 @@ mod tests {
 
     #[test]
     fn folded_stacks_follow_fibers() {
-        let mut c = Collector::with_paths();
+        let mut c = Collector::with_paths(usize::MAX);
         let (main, start, task) = (
             c.intern("{main}", "a.php", 0),
             c.intern("Fiber::start", "", 0),
@@ -670,5 +716,59 @@ mod tests {
             c.leave(i + 1, 1, m(1000 + grow));
         }
         assert_eq!(c.stats(f).peak_mem, 900);
+    }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    #[test]
+    fn path_cap_folds_new_paths_into_the_parent_and_keeps_total_time() {
+        let mut c = Collector::with_paths(2);
+        let a = c.intern("a", "f.php", 1);
+        let b = c.intern("b", "f.php", 2);
+        let d = c.intern("d", "f.php", 3);
+        let m = MemSample::default();
+        c.enter(1, a, 0, 0, m);
+        c.enter(2, b, 0, 10, m);
+        c.enter(3, d, 0, 20, m); // third node: over the cap, folded into b
+        c.leave(3, 30, m);
+        c.leave(2, 40, m);
+        c.leave(1, 50, m);
+        assert!(c.paths_truncated());
+        let f = c.folded();
+        assert!(f.iter().all(|(s, _)| !s.contains('d')));
+        assert_eq!(f.iter().map(|(_, n)| n).sum::<u64>(), 50);
+        assert_eq!(c.total_self_ns(), 50);
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn deep_recursion_is_capped_and_keeps_total_time() {
+        let mut c = Collector::with_paths(usize::MAX);
+        let f = c.intern("f", "a.php", 1);
+        let m = MemSample::default();
+        let depth = MAX_STACK_DEPTH * 4;
+        for i in 0..depth {
+            c.enter(i + 1, f, 0, i as u64 * 10, m);
+        }
+        for i in (0..depth).rev() {
+            c.leave(i + 1, (depth as u64 * 10) + (depth - i) as u64 * 10, m);
+        }
+        let folded = c.folded();
+        // Every stack is at most the cap plus the marker, and the deep ones are summed.
+        assert!(folded
+            .iter()
+            .all(|(s, _)| s.split(';').count() <= MAX_STACK_DEPTH + 1));
+        assert!(folded.iter().any(|(s, _)| s.starts_with("...;")));
+        assert_eq!(
+            folded.iter().map(|(_, n)| n).sum::<u64>(),
+            c.total_self_ns()
+        );
     }
 }

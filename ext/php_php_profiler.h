@@ -14,7 +14,9 @@ int php_profiler_rs_rinit(int type, int module_number, const char *trigger,
                           const char *sql_repeat_threshold, const char *io,
                           const char *cookie, const char *query,
                           const char *stream, const char *stream_max,
-                          const char *http_headers, const char *http_query);
+                          const char *http_headers, const char *http_query,
+                          const char *sample_rate, const char *min_wall_ms,
+                          const char *max_paths, const char *max_files);
 int php_profiler_rs_rshutdown(int type, int module_number,
                               const char *method, const char *uri,
                               const char *query, long status,

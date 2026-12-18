@@ -8,8 +8,8 @@ and designed to be cheap enough to eventually run in production.
 > **Status: pre-alpha (0.1.1).** Implemented: call tree with wall time and
 > memory per function (cachegrind), PDO SQL capture with
 > repeated-query detection, peak memory, GC, file I/O and a worker memory trend,
-> per-request triggers (env, cookie, query) and fiber-aware call stacks. Not yet
-> validated on real FPM or with several threads. See the
+> per-request triggers (env, cookie, query) and fiber-aware call stacks. Validated
+> on real FPM (concurrent workers), not yet with several threads (ZTS). See the
 > [roadmap](docs/ROADMAP.md) and the compatibility notes below.
 
 ## Goals
@@ -32,7 +32,7 @@ and designed to be cheap enough to eventually run in production.
 |---|---|
 | PHP | 7.4, 8.0, 8.1, 8.2, 8.3, 8.4 (CI builds and runs the test suite on all of them) |
 | Thread safety | **NTS**: all versions, tested in CI. **ZTS**: builds and profiles on a single-threaded CLI (checked on 8.3, CI matrix covers every version); not tested with several request threads at once (FrankenPHP, Apache worker, `parallel`); no prebuilt ZTS binaries yet |
-| SAPIs | **CLI** and the built-in server (`php -S`): tested. **FPM**: expected to work (same engine hooks), not yet tested on a real FPM pool |
+| SAPIs | **CLI** and the built-in server (`php -S`): tested. **FPM**: tested with a real pool (nginx + 8 workers, concurrent requests, CI) and with a Laravel app; see [docs/INGEST.md](docs/INGEST.md) |
 | Fibers (PHP 8.1+) | Each fiber has its own call stack. Event loops built on fibers (ReactPHP, AMPHP, Revolt) and Swoole are untested |
 | Linux glibc | x86_64 and arm64 prebuilt binaries, built on Ubuntu 22.04 (glibc 2.35). Verified to load on Debian 12 (x86_64); older distributions should build from source |
 | Linux musl (Alpine) | x86_64 and arm64 prebuilt binaries. Verified on Alpine images `stratecode/php` (7.4, 8.3, 8.4) and `php:8.3-cli-alpine` (x86_64) |
@@ -111,6 +111,10 @@ matches. Without `trigger_value` every mode except `always` is inert.
 | `php_profiler.stream` | *(empty)* | Send exact folded stacks to a collector: `udp://h:p`, `tcp://h:p` or `file`. See [docs/INGEST.md](docs/INGEST.md) |
 | `php_profiler.stream_max` | `0` | Max message size in bytes (`0` = 1400 UDP, 16384 otherwise) |
 | `php_profiler.http_headers` | *(empty)* | Request headers added to the streamed HTTP context (credentials are never sent) |
+| `php_profiler.sample_rate` | `1` | Share of requests profiled when the trigger is `always`, `0` to `1`. Requests carrying the secret (env, cookie, query) are never sampled out |
+| `php_profiler.min_wall_ms` | `0` | Requests faster than this are not written or streamed (keep only slow ones) |
+| `php_profiler.max_paths` | `200000` | Most distinct call paths streamed per request; deeper new paths are folded into their parent and the request is marked `truncated` |
+| `php_profiler.max_files` | `0` | Keep only the newest N profiles in `output_dir`, deleting older complete sets (`0` = keep everything) |
 | `php_profiler.http_query` | `off` | Query string in the HTTP context: `off`, `keys`, `full` |
 
 ### Memory, GC and worker trend

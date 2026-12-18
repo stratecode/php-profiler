@@ -44,6 +44,7 @@ tests/**/*.log
 tests/**/*.out
 tests/phpt/[0-9][0-9][0-9]-*.php
 tests/**/*.sh
+!tests/fpm/run.sh
 tests/**/*.mem
 
 # Profiler output

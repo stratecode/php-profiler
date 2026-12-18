@@ -17,6 +17,20 @@ costs nothing then (the call-path trie is only built when streaming).
 
 Profiling itself still follows `enable` and `trigger`: only profiled requests are streamed.
 
+### Limits for busy environments
+
+| INI | Default | Effect |
+|---|---|---|
+| `php_profiler.sample_rate` | `1` | Profile this share of requests (`0.1` = 10%). Applies to `always` only: a request with the secret in env, cookie or query is always profiled. Invalid or out-of-range values mean 1 (never drop data by accident) |
+| `php_profiler.min_wall_ms` | `0` | Do not write or stream requests faster than this. The cost of profiling them is still paid; use it to keep only the slow ones |
+| `php_profiler.max_paths` | `200000` | Memory bound for the call-path trie. Past the cap, new paths are folded into their parent, the total time is unchanged, and the `request` message carries `"truncated":true` |
+
+| `php_profiler.max_files` | `0` | Keep the newest N profiles in `output_dir` and delete older complete sets (cachegrind, SQL, I/O, memory and stream files with the same stem; nothing else). Stops a dev machine from filling its disk |
+
+Other guarantees (tested): the stream is sent before the local files, so a full or read-only `output_dir` does not lose it (the failure is logged once per process, not per request); stacks deeper than 128 frames keep their innermost 128 behind a `...` marker with their time summed (a 20,000-deep recursion went from 6.2 s and 261 MB of stream to 65 ms and 19 KB); `exit()` and fatal errors still produce their `request` message.
+
+A collector that is down never delays a request: TCP gives up after 100 ms and does not retry for 5 s, UDP does not wait at all.
+
 ## Messages
 
 One JSON object per message. `"v":1`. Unknown `type` values and unknown fields must be ignored by the receiver (new fields are added without changing `v`).
@@ -27,7 +41,19 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 {"v":1,"type":"stacks","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"unit":"ns","samples":[["{main}",25335],["{main};work",496238],["{main};work;md5",450439]]}
 ```
 
-`request`: one per request, sent after its `stacks`.
+`sql`: the request's queries (only if it ran any), one entry per distinct normalised statement, in order of first appearance. Parameters are never sent (statements are normalised; `php_profiler.sql_keep_literals` applies as for the local file). Each entry: `kind` (`query`, `exec`, `prepare`, `execute`), `sql` (cut at 1024 bytes), `count`, `errors`, `total_ns`, `max_ns`, `rows` (affected rows, `null` unless `exec`), `repeated` (some call site made at least `sql_repeat_threshold` calls: the N+1 flag) and `callers` (the 3 busiest `{function,line,count}`). Many queries span several `sql` messages, each self-contained.
+
+```json
+{"v":1,"type":"sql","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"queries":[{"kind":"execute","sql":"INSERT INTO t VALUES (?, ?)","count":6,"errors":0,"total_ns":410000,"max_ns":90000,"rows":null,"repeated":true,"callers":[{"function":"Repo::save","line":14,"count":6}]}]}
+```
+
+`io`: file and stream I/O, including outgoing cURL requests (only if there was any). `ops` mixes two entry kinds: `{"function":...}` (totals per PHP function, e.g. `file_get_contents`, `curl_exec`) and `{"path":...}` (the 100 slowest paths or URLs); both carry `calls`, `errors`, `time_ns`, `bytes_read`, `bytes_written`. URLs lose credentials, query string and fragment. `curl_exec` is attributed to the URL last set with `curl_init($url)`, `curl_setopt(CURLOPT_URL)` or `curl_setopt_array`; `bytes_read` is the body length only with `CURLOPT_RETURNTRANSFER` (otherwise the body goes to output and counts 0). **Not covered:** `curl_multi_*` and redirects (the URL is the first one), SQL through a driver other than PDO.
+
+```json
+{"v":1,"type":"io","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"ops":[{"function":"curl_exec","calls":2,"errors":1,"time_ns":1754081,"bytes_read":6,"bytes_written":0},{"path":"https://api.example.com/v1/users","calls":1,"errors":0,"time_ns":940807,"bytes_read":412,"bytes_written":0}]}
+```
+
+`request`: one per request, sent last (after its `stacks`, `sql` and `io`). When there are queries or I/O it carries `"sql":{"calls","time_ns","messages"}` and `"io":{calls,errors,time_ns,bytes_read,bytes_written,"messages"}`: totals plus how many `sql`/`io` messages were sent, so a receiver can detect loss like with `datagrams`.
 
 ```json
 {"v":1,"type":"request","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"wall_ns":1423909,"datagrams":1,"http":{"method":"POST","path":"/orders/42","status":500,"route":"/orders/{id}","content_length":3,"host":"shop.test","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}},"mem":{"peak_bytes":34227728,"peak_real_bytes":67108864,"usage_bytes":34220152,"limit_bytes":67108864,"rss_bytes":70176768},"error":{"type":"E_ERROR","message":"Allowed memory size of 67108864 bytes exhausted (tried to allocate 2097152 bytes)","file":"/app/report.php","line":6}}
@@ -40,8 +66,8 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 - The `http` key is **absent** when the request is not HTTP (CLI). Inside it, `route` is `null` unless the application sets it. `content_length`, `host`, `query`/`query_keys` and `headers` appear only when known/enabled.
 
 - `mem` is present on every request: `peak_bytes` (`memory_get_peak_usage(false)`), `peak_real_bytes` (`memory_get_peak_usage(true)`, the figure `memory_limit` is checked against; in a long-lived worker it can still include an earlier, larger request), `usage_bytes` (at the end of the request), `limit_bytes` (`memory_limit`, `-1` unlimited) and `rss_bytes` (process RSS, Linux only, omitted when unknown).
-- `error` is present only when the request **ended on a fatal error** (`E_ERROR`, `E_CORE_ERROR`, `E_COMPILE_ERROR`), read from the engine's last error at shutdown: `type`, `message` (cut at 512 bytes), `file`, `line`. An out-of-memory kill shows up as `E_ERROR` with a message starting `Allowed memory size of N bytes exhausted`. Uncaught exceptions are also reported as `E_ERROR`. The message can contain data from the request, so treat it like a log line. **Limitation before PHP 8.2:** the engine exits on an out-of-memory fatal without running module shutdown (observed on 7.4: plain PHP exits with status 1 and no RSHUTDOWN runs; the CI also shows no profile on 8.0 and 8.1), so such a request produces no profile and no message at all. Other fatals work on every version; 8.2+ reports the OOM. A SIGKILL by the kernel OOM killer leaves no PHP error and no message at all.
-- The `request` message must fit one datagram: if `http` + `mem` + `error` exceed the size limit, `http` is dropped first, then `error`. `mem` is never dropped.
+- `error` is present only when the request **ended on a fatal error** (`E_ERROR`, `E_CORE_ERROR`, `E_COMPILE_ERROR`), read from the engine's last error at shutdown: `type`, `message` (cut at 512 bytes), `file`, `line`. An out-of-memory kill shows up as `E_ERROR` with a message starting `Allowed memory size of N bytes exhausted`. Uncaught exceptions are also reported as `E_ERROR`. The message can contain data from the request, so treat it like a log line. **CLI limitation before PHP 8.2:** the CLI exits on an out-of-memory fatal without running module shutdown (observed on 7.4: plain PHP exits with status 1 and no RSHUTDOWN runs; the CI also shows no profile on 8.0 and 8.1), so such a CLI run produces no profile. Under PHP-FPM the OOM is reported on 7.4 too (tested); web requests are what the `request.error` field is for. A SIGKILL by the kernel OOM killer leaves no PHP error and no message at all.
+- The `request` message must fit one datagram: if `http` + `mem` + `error` + the `sql`/`io` totals exceed the size limit, `http` is dropped first, then `error`, then the `sql`/`io` totals. `mem` is never dropped.
 
 ### HTTP context and privacy
 
@@ -49,15 +75,20 @@ Defaults are safe (AGENTS.md section 6): method, path **without** query string, 
 
 - The query string is opt-in (`http_query`). The trigger parameter `PHP_PROFILER` is always removed from it.
 - Headers are opt-in by allowlist. These are **never** sent, even if listed: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token`, `x-csrf-token`, `x-xsrf-token`. Values are cut at 256 bytes. Names are lowercase.
-- **Route template.** PHP has no framework-independent way to know `/orders/{id}`, so the application states it:
+- **Route template.** `route` is the framework's template (`/orders/{id}`), not the URL.
+  - **Laravel: automatic.** The extension reads `Illuminate\Routing\Route::$uri` when the route runs (verified on a stock Laravel app under PHP-FPM). Nothing to install.
+  - **Anything else: one call.** `php_profiler_set_route('/orders/{id}')` from your code; it always wins over detection. Symfony, with the real `HttpKernel`/`RouterListener`/`UrlMatcher` components (the full-stack FrameworkBundle was not tried):
 
-  ```php
-  if (function_exists('php_profiler_set_route')) {
-      php_profiler_set_route('/orders/{id}');   // e.g. from a Laravel/Symfony listener
-  }
-  ```
+    ```php
+    $dispatcher->addListener(KernelEvents::REQUEST, function (RequestEvent $e) use ($routes) {
+        $name = $e->getRequest()->attributes->get('_route');
+        if ($name && function_exists('php_profiler_set_route') && ($r = $routes->get($name))) {
+            php_profiler_set_route($r->getPath());   // with FrameworkBundle: $router->getRouteCollection()
+        }
+    }, -64); // after RouterListener (priority 32)
+    ```
 
-  Without it `route` is `null` and the receiver groups by `path`. Framework integrations (Laravel `Route::current()->uri()`, Symfony `_route` attribute) are not shipped yet.
+  - Without either, `route` is `null` and the receiver groups by `path`.
 
 ## Transports and what is lossless
 
@@ -124,5 +155,7 @@ defined there, not here.
 ## What is verified
 
 - `cargo test` and phpt 023/024: the stacks of a request, over `file` and TCP, add up to `wall_ns` and (within 2%) to the cachegrind summary; every message of a request shares one `ts_ms`; a dead TCP collector does not fail the request; the HTTP block has the expected fields and no secret (`Authorization`, `Cookie`, the trigger value, query values) appears anywhere in the output. HTTP capture was tested on the PHP built-in server.
+- phpt 030: `sql` and `io` messages carry the queries (with the N+1 flag), files and the four ways of giving cURL a URL (init, setopt, setopt_array, refused connection); credentials and query strings in URLs and statement parameters never appear. Run on 8.3 and, with the musl build, on 7.4 (cURL handles are resources there).
 - Real Vector 0.64: TCP and file sources received the messages intact.
-- **Not verified:** HTTP capture under real PHP-FPM, `route` from a real framework, behaviour with several threads (ZTS), UDP behaviour on a real network.
+- Real PHP-FPM (`tests/fpm/run.sh VER`, also in CI): nginx and 8 static workers in Docker, 123 concurrent requests (database route, exception, slow, out-of-memory); every request produced exactly one consistent profile, with the right `http` block, header, route and OOM flag, and no mixing between workers. The same was run by hand against a stock Laravel application (193 requests, 8 parallel: 193 profiles, 3 OOM flagged). Cookie and query triggers also work under FPM.
+- **Not verified:** automatic `route` from a framework (see ROADMAP), behaviour with several threads (ZTS), UDP behaviour on a real network.

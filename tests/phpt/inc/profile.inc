@@ -46,7 +46,7 @@ function pp_run(string $script, array $ini = [], array $env = [], bool $enable =
         }
     }
     array_push($args, '-d', 'extension=php_profiler', '-d', 'memory_limit=256M');
-    $ini = ['php_profiler.enable' => $enable ? '1' : '0', 'php_profiler.output_dir' => $dir] + $ini;
+    $ini += ['php_profiler.enable' => $enable ? '1' : '0', 'php_profiler.output_dir' => $dir];
     foreach ($ini as $k => $v) {
         $args[] = '-d';
         $args[] = "$k=$v";

@@ -15,6 +15,7 @@ pub mod hooks;
 pub mod http;
 pub mod io;
 pub mod profiler;
+pub mod route;
 pub mod sql;
 pub mod stream;
 pub mod worker;
@@ -85,6 +86,10 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     stream_max: *const c_char,
     http_headers: *const c_char,
     http_query: *const c_char,
+    sample_rate: *const c_char,
+    min_wall_ms: *const c_char,
+    max_paths: *const c_char,
+    max_files: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -99,7 +104,9 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
             cookie: cookie.as_deref(),
             query: query.as_deref(),
         };
-        if trigger.fires(&input) {
+        let go = trigger.fires_explicit(&input)
+            || (trigger.always && sample_request(config::cstr(sample_rate).as_deref()));
+        if go {
             let udp = std::env::var("PHP_PROFILER_UDP").ok();
             let base = config::parse_settings(
                 config::cstr(output_dir).as_deref(),
@@ -116,10 +123,49 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
                 config::cstr(http_query).as_deref(),
                 udp.as_deref(),
             );
+            let settings = config::with_limits(
+                settings,
+                config::cstr(sample_rate).as_deref(),
+                config::cstr(min_wall_ms).as_deref(),
+                config::cstr(max_paths).as_deref(),
+                config::cstr(max_files).as_deref(),
+            );
             profiler::start_request(settings, hooks::snapshot());
         }
     }
     SUCCESS
+}
+
+/// Logs a profiler problem once per process, so a full disk does not flood the logs.
+fn warn_once(msg: &str) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("php_profiler: {msg} (further errors are not repeated)");
+    }
+}
+
+/// Decides whether an `always`-triggered request is profiled (`php_profiler.sample_rate`).
+fn sample_request(rate: Option<&str>) -> bool {
+    let permille =
+        config::with_limits(profiler::Settings::default(), rate, None, None, None).sample_permille;
+    if permille >= 1000 {
+        return true;
+    }
+    thread_local! {
+        static RNG: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    RNG.with(|c| {
+        let mut x = c.get();
+        if x == 0 {
+            // Seeded once per thread from the clock and the pid; xorshift64 after that.
+            x = stream::now_ms() as u64 ^ (u64::from(std::process::id()) << 32) | 1;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        c.set(x);
+        config::sampled(permille, x)
+    })
 }
 
 /// RSHUTDOWN: called at the end of every request. Writes the profile.
@@ -157,7 +203,7 @@ pub unsafe extern "C" fn php_profiler_rs_rshutdown(
         });
         match profiler::end_request(hooks::snapshot(), http, ctx) {
             Ok(_) => {}
-            Err(e) => eprintln!("php_profiler: {e}"),
+            Err(e) => warn_once(&e),
         }
     }
     SUCCESS

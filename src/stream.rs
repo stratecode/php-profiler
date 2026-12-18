@@ -17,6 +17,8 @@
 //!   persist and ingesters checkpoint their position.
 
 use crate::export::json::escape;
+use crate::io::{IoCollector, IoStats, REPORT_PATHS};
+use crate::sql::SqlCollector;
 use std::cell::RefCell;
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
@@ -94,6 +96,14 @@ pub struct Meta<'a> {
     pub http: Option<&'a crate::http::HttpInfo>,
     pub mem: Option<MemInfo>,
     pub error: Option<&'a ErrInfo>,
+    /// The per-request path cap was hit; some stacks are folded into their parent.
+    pub truncated: bool,
+    /// Queries of the request, sent as `sql` messages.
+    pub sql: Option<&'a SqlCollector>,
+    /// File and stream I/O (including outgoing HTTP), sent as `io` messages.
+    pub io: Option<&'a IoCollector>,
+    /// `repeat_threshold`: a query called this often from one call site is `repeated`.
+    pub repeat: u32,
 }
 
 /// Memory at the end of the request (`request.mem`).
@@ -265,8 +275,29 @@ pub fn pack(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> Vec<
 pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> Vec<String> {
     let mut msgs = pack(m, folded, max, ts_ms);
     let n = msgs.len();
-    let build = |http: bool, error: bool| {
+    let sql_msgs = m
+        .sql
+        .map_or_else(Vec::new, |c| sql_messages(m, c, max, ts_ms));
+    let io_msgs =
+        m.io.map_or_else(Vec::new, |c| io_messages(m, c, max, ts_ms));
+    let build = |http: bool, error: bool, detail: bool| {
         let mut extra = String::new();
+        if let (true, Some(c)) = (detail, m.sql.filter(|c| !c.is_empty())) {
+            extra.push_str(&format!(
+                ",\"sql\":{{\"calls\":{},\"time_ns\":{},\"messages\":{}}}",
+                c.total_calls(),
+                c.total_ns(),
+                sql_msgs.len()
+            ));
+        }
+        if let (true, Some(c)) = (detail, m.io.filter(|c| !c.is_empty())) {
+            let t = c.total();
+            extra.push_str(&format!(
+                ",\"io\":{{{},\"messages\":{}}}",
+                io_json(&t),
+                io_msgs.len()
+            ));
+        }
         if let (true, Some(h)) = (http, m.http) {
             extra.push_str(&format!(",\"http\":{}", h.to_json()));
         }
@@ -275,6 +306,9 @@ pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> 
         }
         if let (true, Some(e)) = (error, m.error) {
             extra.push_str(&format!(",\"error\":{}", e.to_json()));
+        }
+        if m.truncated {
+            extra.push_str(",\"truncated\":true");
         }
         format!(
             "{{\"v\":1,\"type\":\"request\",\"app\":\"{}\",\"host\":\"{}\",\"pid\":{},\"req\":{},\"ts_ms\":{},\"wall_ns\":{},\"datagrams\":{}{}}}",
@@ -289,15 +323,163 @@ pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> 
         )
     };
     // The request message must fit one datagram: optional blocks go first, http before error.
-    let mut req = build(true, true);
+    let mut req = build(true, true, true);
     if req.len() > max {
-        req = build(false, true);
+        req = build(false, true, true);
     }
     if req.len() > max {
-        req = build(false, false);
+        req = build(false, false, true);
     }
+    if req.len() > max {
+        req = build(false, false, false);
+    }
+    msgs.extend(sql_msgs);
+    msgs.extend(io_msgs);
     msgs.push(req);
     msgs
+}
+
+/// Longest SQL text sent per query; the full normalised text stays in `sql.<script>.json`.
+const SQL_CAP: usize = 1024;
+/// Call sites listed per query.
+const CALLERS_CAP: usize = 3;
+/// Longest function name or path sent.
+const NAME_CAP: usize = 256;
+
+/// `s` cut to at most `n` bytes on a char boundary, with `...` appended when cut.
+fn cut(s: &str, n: usize) -> String {
+    if s.len() <= n {
+        return s.to_owned();
+    }
+    let mut end = n.saturating_sub(3);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}
+
+fn io_json(s: &IoStats) -> String {
+    format!(
+        "\"calls\":{},\"errors\":{},\"time_ns\":{},\"bytes_read\":{},\"bytes_written\":{}",
+        s.calls, s.errors, s.time_ns, s.bytes_read, s.bytes_written
+    )
+}
+
+fn head_of(m: &Meta, ty: &str, key: &str, ts_ms: u128) -> String {
+    format!(
+        "{{\"v\":1,\"type\":\"{ty}\",\"app\":\"{}\",\"host\":\"{}\",\"pid\":{},\"req\":{},\"ts_ms\":{},\"{key}\":[",
+        escape(m.app),
+        escape(m.host),
+        m.pid,
+        m.req,
+        ts_ms
+    )
+}
+
+/// Packs ready-made JSON items into messages of at most `max` bytes.
+fn pack_items(head: &str, items: &[String], max: usize) -> Vec<String> {
+    let tail = "]}";
+    let mut out = Vec::new();
+    let mut cur = head.to_owned();
+    let mut first = true;
+    for item in items {
+        if !first && cur.len() + item.len() + 1 + tail.len() > max {
+            cur.push_str(tail);
+            out.push(std::mem::replace(&mut cur, head.to_owned()));
+            first = true;
+        }
+        if !first {
+            cur.push(',');
+        }
+        cur.push_str(item);
+        first = false;
+    }
+    if !first {
+        cur.push_str(tail);
+        out.push(cur);
+    }
+    out
+}
+
+/// Builds an item with `make(cap)` and halves `cap` until it fits `budget`.
+fn fitted(budget: usize, start: usize, make: impl Fn(usize) -> String) -> String {
+    let mut cap = start;
+    loop {
+        let item = make(cap);
+        if item.len() <= budget || cap <= 16 {
+            return item;
+        }
+        cap /= 2;
+    }
+}
+
+/// `sql` messages: one entry per distinct query, in order of first appearance.
+fn sql_messages(m: &Meta, c: &SqlCollector, max: usize, ts_ms: u128) -> Vec<String> {
+    if c.is_empty() {
+        return Vec::new();
+    }
+    let head = head_of(m, "sql", "queries", ts_ms);
+    let budget = max.saturating_sub(head.len() + 8);
+    let items: Vec<String> = c
+        .queries()
+        .map(|(kind, sql, s)| {
+            fitted(budget, SQL_CAP, |cap| {
+                let mut callers: Vec<_> = s.callers.iter().collect();
+                callers.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+                let callers = callers
+                    .into_iter()
+                    .take(if cap < SQL_CAP { 1 } else { CALLERS_CAP })
+                    .map(|((f, l), n)| {
+                        format!(
+                            "{{\"function\":\"{}\",\"line\":{l},\"count\":{n}}}",
+                            escape(&cut(f, cap.min(NAME_CAP)))
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "{{\"kind\":\"{}\",\"sql\":\"{}\",\"count\":{},\"errors\":{},\"total_ns\":{},\"max_ns\":{},\"rows\":{},\"repeated\":{},\"callers\":[{}]}}",
+                    kind.as_str(),
+                    escape(&cut(sql, cap)),
+                    s.count,
+                    s.errors,
+                    s.total_ns,
+                    s.max_ns,
+                    s.rows.map_or("null".to_owned(), |r| r.to_string()),
+                    s.repeated(m.repeat),
+                    callers
+                )
+            })
+        })
+        .collect();
+    pack_items(&head, &items, max)
+}
+
+/// `io` messages: one entry per function (`function`) and per path (`path`, top by time).
+fn io_messages(m: &Meta, c: &IoCollector, max: usize, ts_ms: u128) -> Vec<String> {
+    if c.is_empty() {
+        return Vec::new();
+    }
+    let head = head_of(m, "io", "ops", ts_ms);
+    let budget = max.saturating_sub(head.len() + 8);
+    let mut items: Vec<String> = c
+        .functions()
+        .map(|(f, s)| {
+            fitted(budget, NAME_CAP, |cap| {
+                format!(
+                    "{{\"function\":\"{}\",{}}}",
+                    escape(&cut(f, cap)),
+                    io_json(s)
+                )
+            })
+        })
+        .collect();
+    items.extend(c.top_paths(REPORT_PATHS).into_iter().map(|(p, s)| {
+        fitted(budget, NAME_CAP, |cap| {
+            format!("{{\"path\":\"{}\",{}}}", escape(&cut(p, cap)), io_json(s))
+        })
+    }));
+    pack_items(&head, &items, max)
 }
 
 /// Hands the messages to the transport. Never blocks for long and never fails the request.
@@ -428,6 +610,10 @@ mod tests {
             http: None,
             mem: None,
             error: None,
+            truncated: false,
+            sql: None,
+            io: None,
+            repeat: 5,
         }
     }
 
@@ -656,5 +842,90 @@ mod tests {
         assert!(r.contains("\"mem\"") && !r.contains("\"error\""));
         assert_eq!(error_kind(1), "E_ERROR");
         assert_eq!(error_kind(64), "E_COMPILE_ERROR");
+    }
+
+    #[test]
+    fn sql_and_io_travel_in_their_own_messages_and_fit() {
+        use crate::io::IoKind;
+        use crate::sql::{SqlEvent, SqlKind};
+        let mut sql = SqlCollector::new();
+        for i in 0..40 {
+            sql.record(SqlEvent {
+                kind: SqlKind::Query,
+                sql: format!(
+                    "SELECT * FROM t{i} WHERE note = '{}'",
+                    "x\u{e9}\n".repeat(900)
+                ),
+                duration_ns: 10,
+                rows: None,
+                ok: i % 2 == 0,
+                caller: "Repo::find".into(),
+                call_line: 3,
+            });
+        }
+        for _ in 0..6 {
+            sql.record(SqlEvent {
+                kind: SqlKind::Query,
+                sql: "SELECT 1".into(),
+                duration_ns: 5,
+                rows: None,
+                ok: true,
+                caller: "Loop::run".into(),
+                call_line: 8,
+            });
+        }
+        let mut io = IoCollector::new();
+        io.record(
+            "file_get_contents",
+            IoKind::Read,
+            Some("/etc/hosts"),
+            50,
+            12,
+            true,
+        );
+        io.record(
+            "curl_exec",
+            IoKind::Read,
+            Some("https://api.test/v1"),
+            70,
+            0,
+            false,
+        );
+        let mut m = meta();
+        m.sql = Some(&sql);
+        m.io = Some(&io);
+        let msgs = messages(&m, &[("a".into(), 1)], 1400, 5);
+        assert!(
+            msgs.iter().all(|x| x.len() <= 1400),
+            "every message fits a datagram"
+        );
+        let sqls: Vec<_> = msgs
+            .iter()
+            .filter(|x| x.contains("\"type\":\"sql\""))
+            .collect();
+        let ios: Vec<_> = msgs
+            .iter()
+            .filter(|x| x.contains("\"type\":\"io\""))
+            .collect();
+        assert!(sqls.len() > 1 && ios.len() == 1);
+        assert!(sqls.iter().any(|x| x.contains("\"repeated\":true")));
+        let req = msgs.last().unwrap();
+        assert!(req.contains(&format!(
+            "\"sql\":{{\"calls\":46,\"time_ns\":{},\"messages\":{}}}",
+            sql.total_ns(),
+            sqls.len()
+        )));
+        assert!(req.contains("\"io\":{\"calls\":2,\"errors\":1,\"time_ns\":120,\"bytes_read\":12,\"bytes_written\":0,\"messages\":1}"));
+        assert!(
+            ios[0].contains("{\"function\":\"curl_exec\"")
+                && ios[0].contains("{\"path\":\"https://api.test/v1\"")
+        );
+        // Without data there are no messages and no blocks.
+        let empty = SqlCollector::new();
+        m.sql = Some(&empty);
+        m.io = None;
+        let msgs = messages(&m, &[("a".into(), 1)], 1400, 5);
+        assert_eq!(msgs.len(), 2);
+        assert!(!msgs[1].contains("\"sql\""));
     }
 }

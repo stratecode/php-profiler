@@ -19,6 +19,7 @@ use crate::collector::MemSample;
 use crate::ffi::*;
 use crate::io::{self, Bytes};
 use crate::profiler::{CachedFunc, FuncCheck, GcStatus, PendingIo, PendingSql, Snapshot};
+use crate::route::{self, RouteSource};
 use crate::sql::{self, SqlKind};
 use crate::worker;
 use crate::{clock, profiler};
@@ -113,6 +114,13 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
+/// Records the route template a framework function holds, unless the app set one.
+unsafe fn route_hint(ex: *mut zend_execute_data, src: RouteSource) {
+    if let Some(raw) = args::this_string_prop(ex, src.property()) {
+        profiler::set_detected_route(&src.template(&raw));
+    }
+}
+
 /// Names and classification of a function seen for the first time in a request.
 struct Fresh {
     /// `None` for the top-level script and include/eval frames.
@@ -180,8 +188,8 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
         None
     };
 
-    let (sql_kind, io_op, fresh) = match cached {
-        Some(c) => (c.sql, c.io, None),
+    let (sql_kind, io_op, route_src, curl_role, fresh) = match cached {
+        Some(c) => (c.sql, c.io, c.route, c.curl, None),
         None => {
             let fname = zstr((*func).common.function_name);
             let (file, decl_line) = if user {
@@ -209,9 +217,21 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
             } else {
                 name.as_deref().and_then(io::classify)
             };
+            let route_src = if user {
+                name.as_deref().and_then(route::classify)
+            } else {
+                None
+            };
+            let curl_role = if user {
+                None
+            } else {
+                name.as_deref().and_then(io::curl_role)
+            };
             (
                 sql_kind,
                 io_op,
+                route_src,
+                curl_role,
                 Some(Fresh {
                     name,
                     file,
@@ -230,12 +250,44 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
         Some(SqlKind::Execute) => args::this_handle(ex),
         _ => None,
     };
+    if let Some(src) = route_src {
+        route_hint(ex, src);
+    }
     let io_path = match io_op {
         Some(op) if op.path_arg => args::first_string_arg(ex),
         _ => None,
     };
 
+    // cURL: remember the URL a handle will fetch, and the handle `curl_exec` runs.
+    let mut curl_set: Option<(u32, String)> = None;
+    let mut curl_init_url: Option<Option<String>> = None;
+    match curl_role {
+        Some(io::CurlRole::Init) => curl_init_url = Some(args::first_string_arg(ex)),
+        Some(io::CurlRole::SetOpt) => {
+            if args::long_arg(ex, 1) == Some(io::CURLOPT_URL) {
+                curl_set = args::handle_arg(ex, 0).zip(args::string_arg(ex, 2));
+            }
+        }
+        Some(io::CurlRole::SetOptArray) => {
+            curl_set = args::handle_arg(ex, 0).zip(args::array_string_at(ex, 1, io::CURLOPT_URL));
+        }
+        None => {}
+    }
+    let exec_handle = match io_op {
+        Some(op) if !op.path_arg => args::handle_arg(ex, 0),
+        _ => None,
+    };
+
     profiler::with_request(|req| {
+        if let Some((h, url)) = curl_set {
+            if req.curl_urls.len() >= 1024 {
+                req.curl_urls.clear();
+            }
+            req.curl_urls.insert(h, url);
+        }
+        if let Some(url) = curl_init_url {
+            req.pending_curl.push((ex as usize, url));
+        }
         let id = match (cached, fresh) {
             (Some(c), _) => c.id,
             (None, Some(f)) => {
@@ -257,6 +309,8 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
                             id,
                             sql: sql_kind,
                             io: io_op,
+                            route: route_src,
+                            curl: curl_role,
                         },
                     );
                 }
@@ -291,6 +345,10 @@ pub unsafe fn on_enter(ex: *mut zend_execute_data) {
                 Some((req.collector.func(id).key.name.clone(), op))
             }
             _ => None,
+        };
+        let io_path = match (&io_call, exec_handle) {
+            (Some((f, _)), Some(h)) if f == "curl_exec" => req.curl_urls.get(&h).cloned(),
+            _ => io_path,
         };
 
         req.collector.enter(ex as usize, id, call_line, now, mem);
@@ -362,6 +420,21 @@ pub unsafe fn on_leave(ex: *mut zend_execute_data, retval: *const zval) {
                 caller: p.caller,
                 call_line: p.call_line,
             });
+        }
+        if matches!(req.pending_curl.last(), Some((t, _)) if *t == ex as usize) {
+            if let Some((_, url)) = req.pending_curl.pop() {
+                if let Some(h) = args::inspect_return(retval).object {
+                    match url {
+                        Some(u) => {
+                            req.curl_urls.insert(h, u);
+                        }
+                        // A reused handle id must not keep the previous URL.
+                        None => {
+                            req.curl_urls.remove(&h);
+                        }
+                    }
+                }
+            }
         }
         let pending_io = match req.pending_io.last() {
             Some(p) if p.token == ex as usize => req.pending_io.pop(),

@@ -86,3 +86,26 @@ jobs:
           prof=$(php bench/time.php 9 -d extension="$PWD/modules/php_profiler.so" -d php_profiler.enable=1 -d php_profiler.output_dir=/tmp bench/workloads/calls.php)
           echo "baseline ${base} ms, php_profiler ${prof} ms"
           awk -v b="$base" -v p="$prof" 'BEGIN { if (p > b * 5) { print "overhead regression: more than 5x"; exit 1 } }'
+
+  fpm:
+    name: FPM ${{ matrix.php }} (nginx + 8 workers)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["7.4", "8.0", "8.3", "8.4"]
+    steps:
+      - name: Checkout (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: Install libclang (for bindgen)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libclang-dev clang
+          libclang=$(ls /usr/lib/llvm-*/lib/libclang.so 2>/dev/null | sort -V | tail -1)
+          echo "LIBCLANG_PATH=$(dirname "$libclang")" >> "$GITHUB_ENV"
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Concurrent requests through a real FPM pool
+        run: tests/fpm/run.sh "${{ matrix.php }}"
