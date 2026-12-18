@@ -7,11 +7,14 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- `php_profiler.max_files` prunes old profiles from `output_dir`.
 - Limits for busy environments: `php_profiler.sample_rate` (secret triggers bypass it), `min_wall_ms` and `max_paths` (request marked `truncated`).
 - Automatic route template for Laravel (`request.http.route`), read from `Illuminate\Routing\Route::$uri`; an explicit `php_profiler_set_route()` wins. Symfony integration snippet in `docs/INGEST.md`.
 - `tests/fpm/run.sh`: real PHP-FPM test (nginx + 8 workers, concurrent requests) in Docker, run in CI on 7.4, 8.0, 8.3 and 8.4.
 
 ### Fixed
+- Deep recursion made the stream quadratic (20,000 frames: 6.2 s and 261 MB); streamed stacks are now capped at 128 frames.
+- A write failure in `output_dir` no longer loses the stream and is logged once per process.
 - musl release jobs: link libgcc statically, so the extension loads on Alpine images that do not ship `libgcc_s.so.1` (PHP 7.4/8.0 and arm64 images).
 - `request.error` message on PHP 8.0 (zend_string layout differs from 8.1 for message and file).
 

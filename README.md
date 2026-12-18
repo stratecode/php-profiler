@@ -114,6 +114,7 @@ matches. Without `trigger_value` every mode except `always` is inert.
 | `php_profiler.sample_rate` | `1` | Share of requests profiled when the trigger is `always`, `0` to `1`. Requests carrying the secret (env, cookie, query) are never sampled out |
 | `php_profiler.min_wall_ms` | `0` | Requests faster than this are not written or streamed (keep only slow ones) |
 | `php_profiler.max_paths` | `200000` | Most distinct call paths streamed per request; deeper new paths are folded into their parent and the request is marked `truncated` |
+| `php_profiler.max_files` | `0` | Keep only the newest N profiles in `output_dir`, deleting older complete sets (`0` = keep everything) |
 | `php_profiler.http_query` | `off` | Query string in the HTTP context: `off`, `keys`, `full` |
 
 ### Memory, GC and worker trend

@@ -32,6 +32,8 @@ pub struct Settings {
     pub min_wall_ns: u64,
     /// Most distinct call paths kept per request when streaming.
     pub max_paths: usize,
+    /// Keep only the newest N profiles in `output_dir` (0 = keep all).
+    pub max_files: usize,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             sample_permille: 1000,
             min_wall_ns: 0,
             max_paths: 200_000,
+            max_files: 0,
         }
     }
 }
@@ -243,47 +246,12 @@ pub fn end_request(
         .find(|(_, info, _)| info.key.name == "{main}")
         .map(|(_, info, _)| info.key.file.clone())
         .unwrap_or_default();
-    let version = env!("CARGO_PKG_VERSION");
-
+    // Stream first: a full or read-only output directory must not lose the stream.
     let dir = PathBuf::from(&req.settings.output_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let stem = stem(&cmd);
-
-    let cg_path = dir.join(format!("cachegrind.out.{stem}"));
-    std::fs::write(&cg_path, cachegrind::render(&req.collector, &cmd, version))
-        .map_err(|e| format!("cannot write {}: {e}", cg_path.display()))?;
-
-    let sql_path = if req.sql.is_empty() {
-        None
-    } else {
-        let p = dir.join(format!("sql.{stem}.json"));
-        let doc = json::render_sql(&req.sql, &cmd, version, req.settings.repeat_threshold);
-        std::fs::write(&p, doc).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
-        Some(p)
-    };
-    let io_path = if req.io.is_empty() {
-        None
-    } else {
-        let p = dir.join(format!("io.{stem}.json"));
-        std::fs::write(&p, json::render_io(&req.io, &cmd, version))
-            .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
-        Some(p)
-    };
-
-    let report = json::MemoryReport {
-        start: req.start,
-        end,
-        gc_ns: req.gc_ns,
-        pid: std::process::id(),
-        worker: worker::record_request(end.rss),
-    };
-    let mem_path = dir.join(format!("memory.{stem}.json"));
-    std::fs::write(
-        &mem_path,
-        json::render_memory(&report, &req.collector, &cmd, version),
-    )
-    .map_err(|e| format!("cannot write {}: {e}", mem_path.display()))?;
-
+    if req.settings.stream == Some(crate::stream::Target::File) {
+        let _ = std::fs::create_dir_all(&dir);
+    }
     if let Some(target) = &req.settings.stream {
         let folded = req.collector.folded();
         let wall_ns = folded.iter().map(|(_, ns)| ns).sum();
@@ -321,12 +289,101 @@ pub fn end_request(
         crate::stream::send(target, &dir, &stem, &msgs);
     }
 
-    Ok(Some(Written {
+    let written = write_files(&req, &dir, &stem, &cmd, end);
+    if written.is_ok() && req.settings.max_files > 0 {
+        prune(&dir, req.settings.max_files);
+    }
+    written.map(Some)
+}
+
+/// Writes the cachegrind, SQL, I/O and memory files of a request.
+fn write_files(
+    req: &Request,
+    dir: &Path,
+    stem: &str,
+    cmd: &str,
+    end: Snapshot,
+) -> Result<Written, String> {
+    let version = env!("CARGO_PKG_VERSION");
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let cg_path = dir.join(format!("cachegrind.out.{stem}"));
+    std::fs::write(&cg_path, cachegrind::render(&req.collector, cmd, version))
+        .map_err(|e| format!("cannot write {}: {e}", cg_path.display()))?;
+
+    let sql_path = if req.sql.is_empty() {
+        None
+    } else {
+        let p = dir.join(format!("sql.{stem}.json"));
+        let doc = json::render_sql(&req.sql, cmd, version, req.settings.repeat_threshold);
+        std::fs::write(&p, doc).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        Some(p)
+    };
+    let io_path = if req.io.is_empty() {
+        None
+    } else {
+        let p = dir.join(format!("io.{stem}.json"));
+        std::fs::write(&p, json::render_io(&req.io, cmd, version))
+            .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        Some(p)
+    };
+
+    let report = json::MemoryReport {
+        start: req.start,
+        end,
+        gc_ns: req.gc_ns,
+        pid: std::process::id(),
+        worker: worker::record_request(end.rss),
+    };
+    let mem_path = dir.join(format!("memory.{stem}.json"));
+    std::fs::write(
+        &mem_path,
+        json::render_memory(&report, &req.collector, cmd, version),
+    )
+    .map_err(|e| format!("cannot write {}: {e}", mem_path.display()))?;
+
+    Ok(Written {
         cachegrind: cg_path,
         sql: sql_path,
         io: io_path,
         memory: mem_path,
-    }))
+    })
+}
+
+/// Keeps the newest `keep` profiles in `dir`, deleting the oldest complete sets
+/// (every file that shares the stem of a `cachegrind.out.*` file). Only names this
+/// extension generates are touched.
+fn prune(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut sets: Vec<(std::time::SystemTime, String)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let stem = name.strip_prefix("cachegrind.out.")?.to_owned();
+            let ok = stem
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            let mtime = e.metadata().ok()?.modified().ok()?;
+            ok.then_some((mtime, stem))
+        })
+        .collect();
+    if sets.len() <= keep {
+        return;
+    }
+    sets.sort();
+    for (_, stem) in &sets[..sets.len() - keep] {
+        for f in [
+            format!("cachegrind.out.{stem}"),
+            format!("sql.{stem}.json"),
+            format!("io.{stem}.json"),
+            format!("memory.{stem}.json"),
+            format!("stacks.{stem}.ndjson"),
+        ] {
+            // Another worker may have removed it already.
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+    }
 }
 
 /// `<script>.<pid>.<seq>`, shared by every file of one request.
@@ -428,5 +485,44 @@ mod tests {
             end_request(Snapshot::default(), None, EndContext::default()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn prune_keeps_the_newest_sets_and_only_touches_its_own_files() {
+        let dir = tmp("prune");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            let stem = format!("a.php.1.{i}");
+            for f in [
+                format!("cachegrind.out.{stem}"),
+                format!("memory.{stem}.json"),
+                format!("stacks.{stem}.ndjson"),
+            ] {
+                std::fs::write(dir.join(f), "x").unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        std::fs::write(dir.join("keep-me.txt"), "x").unwrap();
+        std::fs::write(dir.join("cachegrind.out.weird name"), "x").unwrap();
+        prune(&dir, 2);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "cachegrind.out.a.php.1.3",
+                "cachegrind.out.a.php.1.4",
+                "cachegrind.out.weird name",
+                "keep-me.txt",
+                "memory.a.php.1.3.json",
+                "memory.a.php.1.4.json",
+                "stacks.a.php.1.3.ndjson",
+                "stacks.a.php.1.4.ndjson",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

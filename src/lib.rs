@@ -89,6 +89,7 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     sample_rate: *const c_char,
     min_wall_ms: *const c_char,
     max_paths: *const c_char,
+    max_files: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -127,6 +128,7 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
                 config::cstr(sample_rate).as_deref(),
                 config::cstr(min_wall_ms).as_deref(),
                 config::cstr(max_paths).as_deref(),
+                config::cstr(max_files).as_deref(),
             );
             profiler::start_request(settings, hooks::snapshot());
         }
@@ -134,10 +136,18 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     SUCCESS
 }
 
+/// Logs a profiler problem once per process, so a full disk does not flood the logs.
+fn warn_once(msg: &str) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("php_profiler: {msg} (further errors are not repeated)");
+    }
+}
+
 /// Decides whether an `always`-triggered request is profiled (`php_profiler.sample_rate`).
 fn sample_request(rate: Option<&str>) -> bool {
     let permille =
-        config::with_limits(profiler::Settings::default(), rate, None, None).sample_permille;
+        config::with_limits(profiler::Settings::default(), rate, None, None, None).sample_permille;
     if permille >= 1000 {
         return true;
     }
@@ -193,7 +203,7 @@ pub unsafe extern "C" fn php_profiler_rs_rshutdown(
         });
         match profiler::end_request(hooks::snapshot(), http, ctx) {
             Ok(_) => {}
-            Err(e) => eprintln!("php_profiler: {e}"),
+            Err(e) => warn_once(&e),
         }
     }
     SUCCESS

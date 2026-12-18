@@ -137,6 +137,7 @@ pub fn with_limits(
     sample_rate: Option<&str>,
     min_wall_ms: Option<&str>,
     max_paths: Option<&str>,
+    max_files: Option<&str>,
 ) -> Settings {
     if let Some(r) = sample_rate.and_then(|v| v.trim().parse::<f64>().ok()) {
         // Out-of-range or NaN values mean "profile everything": never silently drop data.
@@ -156,6 +157,9 @@ pub fn with_limits(
             base.max_paths = n;
         }
     }
+    base.max_files = max_files
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
     base
 }
 
@@ -354,20 +358,20 @@ mod tests {
     #[test]
     fn limits_parse_and_fall_back_safely() {
         let d = Settings::default();
-        let s = with_limits(d.clone(), Some("0.25"), Some("1.5"), Some("100"));
+        let s = with_limits(d.clone(), Some("0.25"), Some("1.5"), Some("100"), Some("7"));
         assert_eq!(
             (s.sample_permille, s.min_wall_ns, s.max_paths),
             (250, 1_500_000, 100)
         );
         for bad in ["2", "-1", "x", "NaN"] {
             assert_eq!(
-                with_limits(d.clone(), Some(bad), None, None).sample_permille,
+                with_limits(d.clone(), Some(bad), None, None, None).sample_permille,
                 1000,
                 "{bad}"
             );
         }
         assert_eq!(
-            with_limits(d.clone(), None, Some("-3"), Some("0")).max_paths,
+            with_limits(d.clone(), None, Some("-3"), Some("0"), Some("x")).max_paths,
             d.max_paths
         );
     }

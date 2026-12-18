@@ -25,6 +25,10 @@ Profiling itself still follows `enable` and `trigger`: only profiled requests ar
 | `php_profiler.min_wall_ms` | `0` | Do not write or stream requests faster than this. The cost of profiling them is still paid; use it to keep only the slow ones |
 | `php_profiler.max_paths` | `200000` | Memory bound for the call-path trie. Past the cap, new paths are folded into their parent, the total time is unchanged, and the `request` message carries `"truncated":true` |
 
+| `php_profiler.max_files` | `0` | Keep the newest N profiles in `output_dir` and delete older complete sets (cachegrind, SQL, I/O, memory and stream files with the same stem; nothing else). Stops a dev machine from filling its disk |
+
+Other guarantees (tested): the stream is sent before the local files, so a full or read-only `output_dir` does not lose it (the failure is logged once per process, not per request); stacks deeper than 128 frames keep their innermost 128 behind a `...` marker with their time summed (a 20,000-deep recursion went from 6.2 s and 261 MB of stream to 65 ms and 19 KB); `exit()` and fatal errors still produce their `request` message.
+
 A collector that is down never delays a request: TCP gives up after 100 ms and does not retry for 5 s, UDP does not wait at all.
 
 ## Messages
