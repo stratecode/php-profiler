@@ -104,6 +104,18 @@ pub struct Meta<'a> {
     pub io: Option<&'a IoCollector>,
     /// `repeat_threshold`: a query called this often from one call site is `repeated`.
     pub repeat: u32,
+    /// Where the functions of the stacks are declared, sent as `symbols` messages.
+    /// Only the ones this process has not sent yet (see `profiler::new_symbols`).
+    pub symbols: &'a [Symbol],
+}
+
+/// Declaration site of a user function: the `Class::method` text used in stacks,
+/// the file and the line where it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    pub file: String,
+    pub line: u32,
 }
 
 /// Memory at the end of the request (`request.mem`).
@@ -333,6 +345,7 @@ pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> 
     if req.len() > max {
         req = build(false, false, false);
     }
+    msgs.extend(symbol_messages(m, max, ts_ms));
     msgs.extend(sql_msgs);
     msgs.extend(io_msgs);
     msgs.push(req);
@@ -411,6 +424,30 @@ fn fitted(budget: usize, start: usize, make: impl Fn(usize) -> String) -> String
         }
         cap /= 2;
     }
+}
+
+/// `symbols` messages: declaration file and line of the functions in the stacks.
+fn symbol_messages(m: &Meta, max: usize, ts_ms: u128) -> Vec<String> {
+    if m.symbols.is_empty() {
+        return Vec::new();
+    }
+    let head = head_of(m, "symbols", "fns", ts_ms);
+    let budget = max.saturating_sub(head.len() + 8);
+    let items: Vec<String> = m
+        .symbols
+        .iter()
+        .map(|s| {
+            fitted(budget, NAME_CAP, |cap| {
+                format!(
+                    "{{\"n\":\"{}\",\"f\":\"{}\",\"l\":{}}}",
+                    escape(&s.name),
+                    escape(&cut(&s.file, cap.max(16))),
+                    s.line
+                )
+            })
+        })
+        .collect();
+    pack_items(&head, &items, max)
 }
 
 /// `sql` messages: one entry per distinct query, in order of first appearance.
@@ -614,7 +651,37 @@ mod tests {
             sql: None,
             io: None,
             repeat: 5,
+            symbols: &[],
         }
+    }
+
+    #[test]
+    fn symbols_fit_the_datagram_and_name_the_declaration() {
+        let syms: Vec<Symbol> = (0..200)
+            .map(|i| Symbol {
+                name: format!("App\\Svc{i}::run"),
+                file: format!("/var/www/src/App/Svc{i}.php"),
+                line: 10 + i,
+            })
+            .collect();
+        let mut m = meta();
+        m.symbols = &syms;
+        let msgs = messages(&m, &many(1), 1400, 1);
+        let sym: Vec<&String> = msgs
+            .iter()
+            .filter(|x| x.contains("\"type\":\"symbols\""))
+            .collect();
+        assert!(sym.len() > 1, "200 symbols need several datagrams");
+        assert!(msgs.iter().all(|x| x.len() <= 1400));
+        assert!(sym[0]
+            .contains("{\"n\":\"App\\\\Svc0::run\",\"f\":\"/var/www/src/App/Svc0.php\",\"l\":10}"));
+        let total: usize = sym.iter().map(|x| x.matches("\"n\":").count()).sum();
+        assert_eq!(total, 200);
+        assert!(msgs.last().unwrap().contains("\"type\":\"request\""));
+        // Nothing new: no message.
+        assert!(messages(&meta(), &many(1), 1400, 1)
+            .iter()
+            .all(|x| !x.contains("symbols")));
     }
 
     fn many(n: u64) -> Vec<(String, u64)> {
