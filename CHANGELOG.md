@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 ### Added
 - Stream: `sql` messages (queries with counts, times, N+1 flag) and `io` messages (files, streams and outgoing cURL requests by URL), announced in the `request` message. `curl_exec` is attributed to the URL set through `curl_init`, `curl_setopt` or `curl_setopt_array`; `curl_multi_*` is not covered.
 - Streamed `request` message carries `mem` (peak, real peak, usage, `memory_limit`, RSS) and, when the request ended on a fatal error such as out-of-memory, `error`.

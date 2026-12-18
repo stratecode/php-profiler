@@ -1,6 +1,6 @@
 [package]
 name = "php_profiler"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.80"
 description = "A PHP profiling extension written in Rust (call tree, memory, SQL, I/O)"
