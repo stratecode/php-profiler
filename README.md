@@ -37,6 +37,7 @@ and designed to be cheap enough to eventually run in production.
 | Linux glibc | x86_64 and arm64 prebuilt binaries, built on Ubuntu 22.04 (glibc 2.35). Verified to load on Debian 12 (x86_64); older distributions should build from source |
 | Linux musl (Alpine) | x86_64 and arm64 prebuilt binaries. Verified on Alpine images `stratecode/php` (7.4, 8.3, 8.4) and `php:8.3-cli-alpine` (x86_64) |
 | macOS | arm64 prebuilt binaries are built in CI; not load-tested. Intel macOS: build from source |
+| Xdebug | Can be loaded together, in either order. Checked on 7.4 and 8.3 with `xdebug.mode=profile` and `debug` (no client attached): identical call counts with and without Xdebug, and both write their files. Timings are inflated by Xdebug's own overhead, so benchmark php_profiler alone. Step debugging with a real client and other PHP versions are untested |
 | Windows | Not planned |
 | Hooks | PHP 8.0+: Zend Observer API (internal functions are observed from 8.2; on 8.0 and 8.1 `zend_execute_internal` is wrapped). PHP 7.4: `zend_execute_ex` / `zend_execute_internal` |
 | Triggers | `always`, `env`, `cookie`, `query` (see [Usage](#usage)) |
@@ -107,6 +108,10 @@ matches. Without `trigger_value` every mode except `always` is inert.
 | `php_profiler.sql_literals` | `redact` | `redact` replaces literals with `?`; `keep` stores SQL as written |
 | `php_profiler.sql_repeat_threshold` | `5` | Same query from one call site this many times is flagged `repeated` |
 | `php_profiler.io` | `1` | Capture file and stream I/O (`io.*.json`) |
+| `php_profiler.stream` | *(empty)* | Send exact folded stacks to a collector: `udp://h:p`, `tcp://h:p` or `file`. See [docs/INGEST.md](docs/INGEST.md) |
+| `php_profiler.stream_max` | `0` | Max message size in bytes (`0` = 1400 UDP, 16384 otherwise) |
+| `php_profiler.http_headers` | *(empty)* | Request headers added to the streamed HTTP context (credentials are never sent) |
+| `php_profiler.http_query` | `off` | Query string in the HTTP context: `off`, `keys`, `full` |
 
 ### Memory, GC and worker trend
 

@@ -30,7 +30,52 @@ PHP_INI_BEGIN()
     PHP_INI_ENTRY("php_profiler.sql_literals", "redact", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.sql_repeat_threshold", "5", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.io", "1", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.stream", "", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.stream_max", "0", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.http_headers", "", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.http_query", "off", PHP_INI_ALL, NULL)
 PHP_INI_END()
+
+/*
+ * Value of $_SERVER[key] when it is a string, for the Rust HTTP capture.
+ * auto_globals_jit may not have built $_SERVER yet, so ask the engine to.
+ */
+const char *php_profiler_server_var(const char *key)
+{
+    zval *arr, *val;
+
+    zend_is_auto_global_str("_SERVER", sizeof("_SERVER") - 1);
+    arr = &PG(http_globals)[TRACK_VARS_SERVER];
+    if (Z_TYPE_P(arr) != IS_ARRAY) {
+        return NULL;
+    }
+    val = zend_hash_str_find(Z_ARRVAL_P(arr), key, strlen(key));
+    if (val == NULL || Z_TYPE_P(val) != IS_STRING) {
+        return NULL;
+    }
+    return Z_STRVAL_P(val);
+}
+
+/* php_profiler_set_route(string $template): void */
+ZEND_BEGIN_ARG_INFO_EX(arginfo_php_profiler_set_route, 0, 0, 1)
+    ZEND_ARG_INFO(0, template)
+ZEND_END_ARG_INFO()
+
+static PHP_FUNCTION(php_profiler_set_route)
+{
+    char *route;
+    size_t len;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "s", &route, &len) == FAILURE) {
+        return;
+    }
+    php_profiler_rs_set_route(route);
+}
+
+static const zend_function_entry php_profiler_functions[] = {
+    PHP_FE(php_profiler_set_route, arginfo_php_profiler_set_route)
+    PHP_FE_END
+};
 
 static PHP_MINIT_FUNCTION(php_profiler)
 {
@@ -59,13 +104,23 @@ static PHP_RINIT_FUNCTION(php_profiler)
                                  INI_STR("php_profiler.sql_repeat_threshold"),
                                  INI_STR("php_profiler.io"),
                                  SG(request_info).cookie_data,
-                                 SG(request_info).query_string) == 0
+                                 SG(request_info).query_string,
+                                 INI_STR("php_profiler.stream"),
+                                 INI_STR("php_profiler.stream_max"),
+                                 INI_STR("php_profiler.http_headers"),
+                                 INI_STR("php_profiler.http_query")) == 0
         ? SUCCESS : FAILURE;
 }
 
 static PHP_RSHUTDOWN_FUNCTION(php_profiler)
 {
-    return php_profiler_rs_rshutdown(type, module_number) == 0 ? SUCCESS : FAILURE;
+    return php_profiler_rs_rshutdown(type, module_number,
+                                     SG(request_info).request_method,
+                                     SG(request_info).request_uri,
+                                     SG(request_info).query_string,
+                                     (long) SG(sapi_headers).http_response_code,
+                                     (long) SG(request_info).content_length) == 0
+        ? SUCCESS : FAILURE;
 }
 
 static PHP_MINFO_FUNCTION(php_profiler)
@@ -76,7 +131,7 @@ static PHP_MINFO_FUNCTION(php_profiler)
 zend_module_entry php_profiler_module_entry = {
     STANDARD_MODULE_HEADER,
     "php_profiler",
-    NULL, /* functions */
+    php_profiler_functions,
     PHP_MINIT(php_profiler),
     PHP_MSHUTDOWN(php_profiler),
     PHP_RINIT(php_profiler),

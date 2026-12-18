@@ -12,12 +12,14 @@ pub mod export;
 pub mod ffi;
 pub mod hash;
 pub mod hooks;
+pub mod http;
 pub mod io;
 pub mod profiler;
 pub mod sql;
+pub mod stream;
 pub mod worker;
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, c_long};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Extension version, single source of truth: `Cargo.toml`.
@@ -79,6 +81,10 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     io: *const c_char,
     cookie: *const c_char,
     query: *const c_char,
+    stream: *const c_char,
+    stream_max: *const c_char,
+    http_headers: *const c_char,
+    http_query: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -94,12 +100,21 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
             query: query.as_deref(),
         };
         if trigger.fires(&input) {
-            let settings = config::parse_settings(
+            let udp = std::env::var("PHP_PROFILER_UDP").ok();
+            let base = config::parse_settings(
                 config::cstr(output_dir).as_deref(),
                 config::cstr(sql).as_deref(),
                 config::cstr(sql_literals).as_deref(),
                 config::cstr(sql_repeat_threshold).as_deref(),
                 config::cstr(io).as_deref(),
+            );
+            let settings = config::with_stream(
+                base,
+                config::cstr(stream).as_deref(),
+                config::cstr(stream_max).as_deref(),
+                config::cstr(http_headers).as_deref(),
+                config::cstr(http_query).as_deref(),
+                udp.as_deref(),
             );
             profiler::start_request(settings, hooks::snapshot());
         }
@@ -108,15 +123,41 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
 }
 
 /// RSHUTDOWN: called at the end of every request. Writes the profile.
+///
+/// # Safety
+/// All pointers must be null or valid NUL-terminated strings.
 #[no_mangle]
-pub extern "C" fn php_profiler_rs_rshutdown(_type: c_int, _module_number: c_int) -> c_int {
+pub unsafe extern "C" fn php_profiler_rs_rshutdown(
+    _type: c_int,
+    _module_number: c_int,
+    method: *const c_char,
+    uri: *const c_char,
+    query: *const c_char,
+    status: c_long,
+    content_length: c_long,
+) -> c_int {
     if profiler::is_active() {
-        match profiler::end_request(hooks::snapshot()) {
+        let http = profiler::stream_http_allowlist().and_then(|allow| {
+            hooks::http::capture(method, uri, query, status, content_length, &allow)
+        });
+        match profiler::end_request(hooks::snapshot(), http) {
             Ok(_) => {}
             Err(e) => eprintln!("php_profiler: {e}"),
         }
     }
     SUCCESS
+}
+
+/// `php_profiler_set_route(string $template)`: the application tells which route
+/// template served the request (`/orders/{id}`).
+///
+/// # Safety
+/// `route` must be null or a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn php_profiler_rs_set_route(route: *const c_char) {
+    if let Some(r) = config::cstr(route) {
+        profiler::set_route(&r);
+    }
 }
 
 /// MINFO: renders the `phpinfo()` section.

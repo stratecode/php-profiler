@@ -139,6 +139,27 @@ function pp_json_decode(string $path): array
     return unserialize($out);
 }
 
+/** Decodes newline-delimited JSON text (same json fallback as pp_json_decode). */
+function pp_json_lines(string $text): array
+{
+    $lines = array_values(array_filter(explode("\n", $text)));
+    if (function_exists('json_decode')) {
+        return array_map(function ($l) { return json_decode($l, true); }, $lines);
+    }
+    $tmp = tempnam(sys_get_temp_dir(), 'ppj');
+    file_put_contents($tmp, implode("\n", $lines));
+    $args = [PHP_BINARY, '-n'];
+    if (is_file(PHP_EXTENSION_DIR . '/json.so')) {
+        array_push($args, '-d', 'extension=' . PHP_EXTENSION_DIR . '/json.so');
+    }
+    array_push($args, '-r', 'echo serialize(array_map(function ($l) { return json_decode($l, true); }, explode("\n", file_get_contents($argv[1]))));', $tmp);
+    $proc = proc_open($args, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out = stream_get_contents($pipes[1]);
+    proc_close($proc);
+    unlink($tmp);
+    return unserialize($out);
+}
+
 function pp_sql(string $path): array
 {
     $d = pp_json_decode($path);

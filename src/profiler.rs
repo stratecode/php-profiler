@@ -20,6 +20,12 @@ pub struct Settings {
     pub keep_literals: bool,
     pub repeat_threshold: u32,
     pub io_enabled: bool,
+    /// Where to stream the request's folded stacks (`php_profiler.stream`).
+    pub stream: Option<crate::stream::Target>,
+    /// Message size limit; 0 means the transport default.
+    pub stream_max: usize,
+    pub http_headers: Vec<String>,
+    pub http_query: crate::http::QueryMode,
 }
 
 impl Default for Settings {
@@ -30,6 +36,10 @@ impl Default for Settings {
             keep_literals: false,
             repeat_threshold: 5,
             io_enabled: true,
+            stream: None,
+            stream_max: 0,
+            http_headers: Vec::new(),
+            http_query: crate::http::QueryMode::Off,
         }
     }
 }
@@ -106,6 +116,8 @@ pub struct Request {
     /// `PDOStatement` object handle -> normalised SQL, so `execute()` knows its query.
     pub statements: HashMap<u32, String>,
     pub settings: Settings,
+    /// Route template set by the application through `php_profiler_set_route()`.
+    pub route: Option<String>,
 }
 
 thread_local! {
@@ -131,7 +143,12 @@ pub fn start_request(settings: Settings, start: Snapshot) {
     clock::init();
     REQUEST.with(|r| {
         *r.borrow_mut() = Some(Request {
-            collector: Collector::new(),
+            // The exact call-path trie costs a lookup per call: only pay it when streaming.
+            collector: if settings.stream.is_some() {
+                Collector::with_paths()
+            } else {
+                Collector::new()
+            },
             sql: SqlCollector::new(),
             io: IoCollector::new(),
             pending: Vec::new(),
@@ -141,9 +158,26 @@ pub fn start_request(settings: Settings, start: Snapshot) {
             gc_ns: 0,
             statements: HashMap::new(),
             settings,
+            route: None,
         })
     });
     ACTIVE.with(|a| a.set(true));
+}
+
+/// Settings relevant to HTTP capture when this request streams, else `None`.
+pub fn stream_http_allowlist() -> Option<Vec<String>> {
+    with_request(|r| {
+        r.settings
+            .stream
+            .as_ref()
+            .map(|_| r.settings.http_headers.clone())
+    })
+    .flatten()
+}
+
+/// Records the route template (`/orders/{id}`) of the current request.
+pub fn set_route(route: &str) {
+    with_request(|r| r.route = Some(route.chars().take(256).collect()));
 }
 
 /// Files written for one request.
@@ -156,7 +190,10 @@ pub struct Written {
 }
 
 /// Stops collecting, closes open frames and writes the profile.
-pub fn end_request(end: Snapshot) -> Result<Option<Written>, String> {
+pub fn end_request(
+    end: Snapshot,
+    http: Option<crate::http::RawHttp>,
+) -> Result<Option<Written>, String> {
     ACTIVE.with(|a| a.set(false));
     let Some(mut req) = REQUEST.with(|r| r.borrow_mut().take()) else {
         return Ok(None);
@@ -211,6 +248,34 @@ pub fn end_request(end: Snapshot) -> Result<Option<Written>, String> {
         json::render_memory(&report, &req.collector, &cmd, version),
     )
     .map_err(|e| format!("cannot write {}: {e}", mem_path.display()))?;
+
+    if let Some(target) = &req.settings.stream {
+        let folded = req.collector.folded();
+        let wall_ns = folded.iter().map(|(_, ns)| ns).sum();
+        let app = Path::new(&cmd)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown");
+        let http = http.map(|raw| {
+            let mut h = crate::http::HttpInfo::from_raw(raw, req.settings.http_query);
+            h.route = req.route.clone();
+            h
+        });
+        let meta = crate::stream::Meta {
+            app,
+            host: crate::stream::hostname(),
+            pid: std::process::id(),
+            req: SEQ.load(Ordering::Relaxed),
+            wall_ns,
+            http: http.as_ref(),
+        };
+        let max = match req.settings.stream_max {
+            0 => target.default_max(),
+            n => n.max(crate::stream::MIN_MAX),
+        };
+        let msgs = crate::stream::messages(&meta, &folded, max, crate::stream::now_ms());
+        crate::stream::send(target, &dir, &stem, &msgs);
+    }
 
     Ok(Some(Written {
         cachegrind: cg_path,
@@ -283,7 +348,7 @@ mod tests {
                 call_line: 2,
             });
         });
-        let w = end_request(Snapshot::default())
+        let w = end_request(Snapshot::default(), None)
             .unwrap()
             .expect("files written");
         assert!(!is_active());
@@ -302,7 +367,7 @@ mod tests {
             let id = r.collector.intern("{main}", "/t/x.php", 0);
             r.collector.enter(1, id, 0, 0, MemSample::default());
         });
-        let w = end_request(Snapshot::default()).unwrap().unwrap();
+        let w = end_request(Snapshot::default(), None).unwrap().unwrap();
         assert!(w.sql.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -313,6 +378,6 @@ mod tests {
             settings(Path::new("/nonexistent-should-not-be-created/x")),
             Snapshot::default(),
         );
-        assert_eq!(end_request(Snapshot::default()).unwrap(), None);
+        assert_eq!(end_request(Snapshot::default(), None).unwrap(), None);
     }
 }

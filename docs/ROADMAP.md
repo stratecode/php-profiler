@@ -85,7 +85,8 @@ works on a clean container without Rust installed.
 
 ## Later (not scheduled)
 
-- Exact folded stacks (call-path trie) for flame graphs; a proof of concept sending them over UDP to Vector and Pyroscope worked end to end (not merged)
+- [x] Exact folded stacks (call-path trie) streamed over UDP, TCP or file to a collector, with the HTTP request context ([INGEST.md](INGEST.md), ADR 0009)
+- Framework integrations that set the route template automatically (Laravel, Symfony)
 - ZTS: builds and profiles correctly on a single-threaded CLI (checked on `php:8.3-zts`, in the CI matrix); still untested with several request threads at once (FrankenPHP, Apache worker, `parallel`) and not in the release matrix yet
 - Fibers: one shadow stack per fiber (PHP 8.1+, phpt 022); Swoole/ReactPHP/AMPHP event loops are untested
 - FPM pool-level views (per-worker aggregation)

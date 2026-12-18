@@ -11,6 +11,7 @@ mod compile;
 #[cfg(any(php7, not(php_observer_internal)))]
 mod execute;
 mod gc;
+pub mod http;
 #[cfg(php_observer_api)]
 mod observer;
 
