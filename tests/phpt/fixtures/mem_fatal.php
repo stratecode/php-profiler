@@ -15,3 +15,7 @@ if (getenv('PP_MODE') === 'oom') {
     }
 }
 echo 'ok';
+
+if (getenv('PP_MODE') === 'fatal') {
+    undefined_function();
+}

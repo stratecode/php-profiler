@@ -124,7 +124,7 @@ static const char *php_profiler_fatal(int *type, const char **file, int *line)
     }
     *type = t;
     *line = (int) PG(last_error_lineno);
-#if PHP_VERSION_ID >= 80000
+#if PHP_VERSION_ID >= 80100 /* zend_string since 8.1, char* before */
     *file = PG(last_error_file) ? ZSTR_VAL(PG(last_error_file)) : NULL;
     return ZSTR_VAL(PG(last_error_message));
 #else
