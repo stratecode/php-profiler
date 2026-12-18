@@ -4,7 +4,7 @@ Stream export: an out-of-memory request reports request.error and still writes i
 <?php
 if (!extension_loaded('php_profiler')) die('skip');
 if (!function_exists('proc_open')) die('skip needs proc_open');
-if (PHP_VERSION_ID < 80000) die('skip PHP 7.4 exits on out-of-memory without running module shutdown, so no profile exists');
+if (PHP_VERSION_ID < 80200) die('skip PHP before 8.2 exits on out-of-memory without running module shutdown, so no profile exists');
 ?>
 --FILE--
 <?php
