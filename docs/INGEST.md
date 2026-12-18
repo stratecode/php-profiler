@@ -30,7 +30,7 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 `request`: one per request, sent after its `stacks`.
 
 ```json
-{"v":1,"type":"request","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"wall_ns":1423909,"datagrams":1,"http":{"method":"POST","path":"/orders/42","status":500,"route":"/orders/{id}","content_length":3,"host":"shop.test","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}}}
+{"v":1,"type":"request","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"wall_ns":1423909,"datagrams":1,"http":{"method":"POST","path":"/orders/42","status":500,"route":"/orders/{id}","content_length":3,"host":"shop.test","query_keys":["token","page"],"headers":{"x-request-id":"r-1"}},"mem":{"peak_bytes":34227728,"peak_real_bytes":67108864,"usage_bytes":34220152,"limit_bytes":67108864,"rss_bytes":70176768},"error":{"type":"E_ERROR","message":"Allowed memory size of 67108864 bytes exhausted (tried to allocate 2097152 bytes)","file":"/app/report.php","line":6}}
 ```
 
 - Request identity: `host:pid:req:ts_ms`. `ts_ms` is identical in every message of one request.
@@ -38,6 +38,10 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 - `datagrams` is the number of `stacks` messages sent. Received fewer: that is the loss.
 - A stack too long for one message is cut from the root side and starts with `...`.
 - The `http` key is **absent** when the request is not HTTP (CLI). Inside it, `route` is `null` unless the application sets it. `content_length`, `host`, `query`/`query_keys` and `headers` appear only when known/enabled.
+
+- `mem` is present on every request: `peak_bytes` (`memory_get_peak_usage(false)`), `peak_real_bytes` (`memory_get_peak_usage(true)`, the figure `memory_limit` is checked against; in a long-lived worker it can still include an earlier, larger request), `usage_bytes` (at the end of the request), `limit_bytes` (`memory_limit`, `-1` unlimited) and `rss_bytes` (process RSS, Linux only, omitted when unknown).
+- `error` is present only when the request **ended on a fatal error** (`E_ERROR`, `E_CORE_ERROR`, `E_COMPILE_ERROR`), read from the engine's last error at shutdown: `type`, `message` (cut at 512 bytes), `file`, `line`. An out-of-memory kill shows up as `E_ERROR` with a message starting `Allowed memory size of N bytes exhausted`. Uncaught exceptions are also reported as `E_ERROR`. The message can contain data from the request, so treat it like a log line. A SIGKILL by the kernel OOM killer leaves no PHP error and no message at all.
+- The `request` message must fit one datagram: if `http` + `mem` + `error` exceed the size limit, `http` is dropped first, then `error`. `mem` is never dropped.
 
 ### HTTP context and privacy
 

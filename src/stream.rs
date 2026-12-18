@@ -92,6 +92,78 @@ pub struct Meta<'a> {
     pub req: u64,
     pub wall_ns: u64,
     pub http: Option<&'a crate::http::HttpInfo>,
+    pub mem: Option<MemInfo>,
+    pub error: Option<&'a ErrInfo>,
+}
+
+/// Memory at the end of the request (`request.mem`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemInfo {
+    /// `memory_get_peak_usage(false)`.
+    pub peak: i64,
+    /// `memory_get_peak_usage(true)`: what `memory_limit` is checked against.
+    pub peak_real: i64,
+    /// `memory_get_usage(false)` at the end.
+    pub usage: i64,
+    /// `memory_limit` in bytes, -1 = unlimited.
+    pub limit: i64,
+    /// Process resident set size, when known (Linux).
+    pub rss: Option<u64>,
+}
+
+impl MemInfo {
+    fn to_json(self) -> String {
+        let mut s = format!(
+            "{{\"peak_bytes\":{},\"peak_real_bytes\":{},\"usage_bytes\":{},\"limit_bytes\":{}",
+            self.peak, self.peak_real, self.usage, self.limit
+        );
+        if let Some(r) = self.rss {
+            s.push_str(&format!(",\"rss_bytes\":{r}"));
+        }
+        s.push('}');
+        s
+    }
+}
+
+/// The fatal error a request ended on (`request.error`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrInfo {
+    pub kind: &'static str,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: i32,
+}
+
+/// Name of a fatal error level (`E_ERROR` = 1, `E_CORE_ERROR` = 16, `E_COMPILE_ERROR` = 64).
+pub fn error_kind(t: i32) -> &'static str {
+    match t {
+        t if t & 1 != 0 => "E_ERROR",
+        t if t & 16 != 0 => "E_CORE_ERROR",
+        _ => "E_COMPILE_ERROR",
+    }
+}
+
+impl ErrInfo {
+    fn to_json(&self) -> String {
+        let mut end = self.message.len().min(512);
+        while !self.message.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut s = format!(
+            "{{\"type\":\"{}\",\"message\":\"{}\"",
+            self.kind,
+            escape(&self.message[..end])
+        );
+        if let Some(f) = &self.file {
+            s.push_str(&format!(
+                ",\"file\":\"{}\",\"line\":{}",
+                escape(f),
+                self.line
+            ));
+        }
+        s.push('}');
+        s
+    }
 }
 
 /// Smallest message size accepted, so a header always fits.
@@ -193,19 +265,38 @@ pub fn pack(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> Vec<
 pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> Vec<String> {
     let mut msgs = pack(m, folded, max, ts_ms);
     let n = msgs.len();
-    msgs.push(format!(
-        "{{\"v\":1,\"type\":\"request\",\"app\":\"{}\",\"host\":\"{}\",\"pid\":{},\"req\":{},\"ts_ms\":{},\"wall_ns\":{},\"datagrams\":{}{}}}",
-        escape(m.app),
-        escape(m.host),
-        m.pid,
-        m.req,
-        ts_ms,
-        m.wall_ns,
-        n,
-        m.http
-            .map(|h| format!(",\"http\":{}", h.to_json()))
-            .unwrap_or_default()
-    ));
+    let build = |http: bool, error: bool| {
+        let mut extra = String::new();
+        if let (true, Some(h)) = (http, m.http) {
+            extra.push_str(&format!(",\"http\":{}", h.to_json()));
+        }
+        if let Some(mem) = m.mem {
+            extra.push_str(&format!(",\"mem\":{}", mem.to_json()));
+        }
+        if let (true, Some(e)) = (error, m.error) {
+            extra.push_str(&format!(",\"error\":{}", e.to_json()));
+        }
+        format!(
+            "{{\"v\":1,\"type\":\"request\",\"app\":\"{}\",\"host\":\"{}\",\"pid\":{},\"req\":{},\"ts_ms\":{},\"wall_ns\":{},\"datagrams\":{}{}}}",
+            escape(m.app),
+            escape(m.host),
+            m.pid,
+            m.req,
+            ts_ms,
+            m.wall_ns,
+            n,
+            extra
+        )
+    };
+    // The request message must fit one datagram: optional blocks go first, http before error.
+    let mut req = build(true, true);
+    if req.len() > max {
+        req = build(false, true);
+    }
+    if req.len() > max {
+        req = build(false, false);
+    }
+    msgs.push(req);
     msgs
 }
 
@@ -335,6 +426,8 @@ mod tests {
             req: 7,
             wall_ns: 9,
             http: None,
+            mem: None,
+            error: None,
         }
     }
 
@@ -535,5 +628,33 @@ mod tests {
             .sum();
         assert_eq!(got, want);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn request_carries_mem_and_fatal_and_drops_optional_blocks_to_fit() {
+        let err = ErrInfo {
+            kind: "E_ERROR",
+            message: "Allowed memory size of 134217728 bytes exhausted".into(),
+            file: Some("/app/x.php".into()),
+            line: 7,
+        };
+        let mut m = meta();
+        m.mem = Some(MemInfo {
+            peak: 1,
+            peak_real: 2,
+            usage: 3,
+            limit: -1,
+            rss: Some(4),
+        });
+        m.error = Some(&err);
+        let r = messages(&m, &[("a".into(), 1)], 1400, 5).pop().unwrap();
+        assert!(r.contains("\"mem\":{\"peak_bytes\":1,\"peak_real_bytes\":2,\"usage_bytes\":3,\"limit_bytes\":-1,\"rss_bytes\":4}"));
+        assert!(r.contains("\"error\":{\"type\":\"E_ERROR\",\"message\":\"Allowed memory size"));
+        assert!(r.contains("\"file\":\"/app/x.php\",\"line\":7"));
+        // Too small for the error block: it is dropped, mem stays.
+        let r = messages(&m, &[("a".into(), 1)], 300, 5).pop().unwrap();
+        assert!(r.contains("\"mem\"") && !r.contains("\"error\""));
+        assert_eq!(error_kind(1), "E_ERROR");
+        assert_eq!(error_kind(64), "E_COMPILE_ERROR");
     }
 }
