@@ -26,6 +26,12 @@ pub struct Settings {
     pub stream_max: usize,
     pub http_headers: Vec<String>,
     pub http_query: crate::http::QueryMode,
+    /// Share of `always`-triggered requests that are profiled, in thousandths (1000 = all).
+    pub sample_permille: u32,
+    /// Requests faster than this are not written or streamed (0 = keep all).
+    pub min_wall_ns: u64,
+    /// Most distinct call paths kept per request when streaming.
+    pub max_paths: usize,
 }
 
 impl Default for Settings {
@@ -40,6 +46,9 @@ impl Default for Settings {
             stream_max: 0,
             http_headers: Vec::new(),
             http_query: crate::http::QueryMode::Off,
+            sample_permille: 1000,
+            min_wall_ns: 0,
+            max_paths: 200_000,
         }
     }
 }
@@ -157,7 +166,7 @@ pub fn start_request(settings: Settings, start: Snapshot) {
         *r.borrow_mut() = Some(Request {
             // The exact call-path trie costs a lookup per call: only pay it when streaming.
             collector: if settings.stream.is_some() {
-                Collector::with_paths()
+                Collector::with_paths(settings.max_paths)
             } else {
                 Collector::new()
             },
@@ -225,7 +234,7 @@ pub fn end_request(
         return Ok(None);
     };
     req.collector.finish(clock::now_ns(), end.mem);
-    if req.collector.is_empty() {
+    if req.collector.is_empty() || req.collector.total_self_ns() < req.settings.min_wall_ns {
         return Ok(None);
     }
     let cmd = req
@@ -302,6 +311,7 @@ pub fn end_request(
                 rss: end.rss,
             }),
             error: ctx.fatal.as_ref(),
+            truncated: req.collector.paths_truncated(),
         };
         let max = match req.settings.stream_max {
             0 => target.default_max(),

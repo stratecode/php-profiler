@@ -94,6 +94,8 @@ pub struct Meta<'a> {
     pub http: Option<&'a crate::http::HttpInfo>,
     pub mem: Option<MemInfo>,
     pub error: Option<&'a ErrInfo>,
+    /// The per-request path cap was hit; some stacks are folded into their parent.
+    pub truncated: bool,
 }
 
 /// Memory at the end of the request (`request.mem`).
@@ -276,6 +278,9 @@ pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> 
         if let (true, Some(e)) = (error, m.error) {
             extra.push_str(&format!(",\"error\":{}", e.to_json()));
         }
+        if m.truncated {
+            extra.push_str(",\"truncated\":true");
+        }
         format!(
             "{{\"v\":1,\"type\":\"request\",\"app\":\"{}\",\"host\":\"{}\",\"pid\":{},\"req\":{},\"ts_ms\":{},\"wall_ns\":{},\"datagrams\":{}{}}}",
             escape(m.app),
@@ -428,6 +433,7 @@ mod tests {
             http: None,
             mem: None,
             error: None,
+            truncated: false,
         }
     }
 

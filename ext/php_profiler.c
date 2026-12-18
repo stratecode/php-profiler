@@ -34,6 +34,9 @@ PHP_INI_BEGIN()
     PHP_INI_ENTRY("php_profiler.stream_max", "0", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.http_headers", "", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.http_query", "off", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.sample_rate", "1", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.min_wall_ms", "0", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.max_paths", "200000", PHP_INI_ALL, NULL)
 PHP_INI_END()
 
 /*
@@ -108,7 +111,10 @@ static PHP_RINIT_FUNCTION(php_profiler)
                                  INI_STR("php_profiler.stream"),
                                  INI_STR("php_profiler.stream_max"),
                                  INI_STR("php_profiler.http_headers"),
-                                 INI_STR("php_profiler.http_query")) == 0
+                                 INI_STR("php_profiler.http_query"),
+                                 INI_STR("php_profiler.sample_rate"),
+                                 INI_STR("php_profiler.min_wall_ms"),
+                                 INI_STR("php_profiler.max_paths")) == 0
         ? SUCCESS : FAILURE;
 }
 

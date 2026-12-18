@@ -17,6 +17,16 @@ costs nothing then (the call-path trie is only built when streaming).
 
 Profiling itself still follows `enable` and `trigger`: only profiled requests are streamed.
 
+### Limits for busy environments
+
+| INI | Default | Effect |
+|---|---|---|
+| `php_profiler.sample_rate` | `1` | Profile this share of requests (`0.1` = 10%). Applies to `always` only: a request with the secret in env, cookie or query is always profiled. Invalid or out-of-range values mean 1 (never drop data by accident) |
+| `php_profiler.min_wall_ms` | `0` | Do not write or stream requests faster than this. The cost of profiling them is still paid; use it to keep only the slow ones |
+| `php_profiler.max_paths` | `200000` | Memory bound for the call-path trie. Past the cap, new paths are folded into their parent, the total time is unchanged, and the `request` message carries `"truncated":true` |
+
+A collector that is down never delays a request: TCP gives up after 100 ms and does not retry for 5 s, UDP does not wait at all.
+
 ## Messages
 
 One JSON object per message. `"v":1`. Unknown `type` values and unknown fields must be ignored by the receiver (new fields are added without changing `v`).

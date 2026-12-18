@@ -7,6 +7,7 @@ All notable changes to this project are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- Limits for busy environments: `php_profiler.sample_rate` (secret triggers bypass it), `min_wall_ms` and `max_paths` (request marked `truncated`).
 - Automatic route template for Laravel (`request.http.route`), read from `Illuminate\Routing\Route::$uri`; an explicit `php_profiler_set_route()` wins. Symfony integration snippet in `docs/INGEST.md`.
 - `tests/fpm/run.sh`: real PHP-FPM test (nginx + 8 workers, concurrent requests) in Docker, run in CI on 7.4, 8.0, 8.3 and 8.4.
 
