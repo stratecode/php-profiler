@@ -20,7 +20,7 @@ trap cleanup EXIT
 
 docker run -d --name "$TAG-fpm" --network "$TAG" --network-alias fpm \
   -v "$T/app:/app:ro" -v "$SO:/ext/php_profiler.so:ro" -v "$PROF:/prof" "php:$VER-fpm-alpine" sh -c '
-printf "extension=/ext/php_profiler.so\nphp_profiler.enable=1\nphp_profiler.output_dir=/prof\nphp_profiler.stream=file\nphp_profiler.http_headers=x-request-id\nmemory_limit=64M\ndisplay_errors=0\n" > /usr/local/etc/php/conf.d/pp.ini
+printf "extension=/ext/php_profiler.so\nphp_profiler.enable=1\nphp_profiler.output_dir=/prof\nphp_profiler.stream=file\nphp_profiler.http_headers=x-request-id\nphp_profiler.timeline=on\nphp_profiler.timeline_min_us=100\nmemory_limit=64M\ndisplay_errors=0\n" > /usr/local/etc/php/conf.d/pp.ini
 printf "[www]\npm=static\npm.max_children=8\nclear_env=no\n" > /usr/local/etc/php-fpm.d/zz-pm.conf
 exec php-fpm -F' >/dev/null
 docker run -d --name "$TAG-nginx" --network "$TAG" -p 127.0.0.1:0:8080 \

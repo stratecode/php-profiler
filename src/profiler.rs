@@ -34,6 +34,12 @@ pub struct Settings {
     pub max_paths: usize,
     /// Keep only the newest N profiles in `output_dir` (0 = keep all).
     pub max_files: usize,
+    /// Send the ordered calls of the request (`timeline` message). Needs `stream`.
+    pub timeline: bool,
+    /// Calls shorter than this are left out of the timeline.
+    pub timeline_min_ns: u64,
+    /// Most calls sent per request.
+    pub timeline_max_calls: usize,
 }
 
 impl Default for Settings {
@@ -52,6 +58,9 @@ impl Default for Settings {
             min_wall_ns: 0,
             max_paths: 200_000,
             max_files: 0,
+            timeline: false,
+            timeline_min_ns: 200_000,
+            timeline_max_calls: 2_000,
         }
     }
 }
@@ -174,7 +183,12 @@ pub fn start_request(settings: Settings, start: Snapshot) {
         *r.borrow_mut() = Some(Request {
             // The exact call-path trie costs a lookup per call: only pay it when streaming.
             collector: if settings.stream.is_some() {
-                Collector::with_paths(settings.max_paths)
+                let c = Collector::with_paths(settings.max_paths);
+                if settings.timeline {
+                    c.with_timeline(settings.timeline_min_ns)
+                } else {
+                    c
+                }
             } else {
                 Collector::new()
             },
@@ -224,6 +238,48 @@ pub fn set_detected_route(route: &str) {
     });
 }
 
+/// Requests after which a process sends its symbols again, so that a collector
+/// that lost the first datagrams or was restarted catches up.
+const SYMBOL_RESEND_EVERY: u64 = 1000;
+
+static SENT_SYMBOLS: std::sync::Mutex<Option<std::collections::HashSet<u64>>> =
+    std::sync::Mutex::new(None);
+
+/// Declaration sites of this request's user functions that the process has not
+/// sent yet. Functions without a file (internal ones), `{main}` and the
+/// synthetic `compile:` / `SQL` frames have none to report.
+fn new_symbols(c: &Collector) -> Vec<crate::stream::Symbol> {
+    use std::hash::{Hash, Hasher};
+    let Ok(mut guard) = SENT_SYMBOLS.lock() else {
+        return Vec::new();
+    };
+    let seen = guard.get_or_insert_with(Default::default);
+    if SEQ.load(Ordering::Relaxed) % SYMBOL_RESEND_EVERY == 0 {
+        seen.clear();
+    }
+    let mut out = Vec::new();
+    for (_, info, _) in c.functions() {
+        let (name, file) = (&info.key.name, &info.key.file);
+        if file.is_empty()
+            || name == "{main}"
+            || name.starts_with("compile: ")
+            || name.starts_with("SQL")
+        {
+            continue;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (name, file, info.line).hash(&mut h);
+        if seen.insert(h.finish()) {
+            out.push(crate::stream::Symbol {
+                name: name.clone(),
+                file: file.clone(),
+                line: info.line,
+            });
+        }
+    }
+    out
+}
+
 /// Files written for one request.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Written {
@@ -271,6 +327,23 @@ pub fn end_request(
             h.route = req.route.clone();
             h
         });
+        let symbols = new_symbols(&req.collector);
+        let timeline =
+            req.collector
+                .timeline(req.settings.timeline_max_calls)
+                .map(|(calls, truncated)| crate::stream::Timeline {
+                    truncated,
+                    calls: calls
+                        .into_iter()
+                        .map(|c| crate::stream::TlEvent {
+                            start_ns: c.start_ns,
+                            dur_ns: c.dur_ns,
+                            depth: c.depth,
+                            name: req.collector.func(c.func).key.name.clone(),
+                            line: c.call_line,
+                        })
+                        .collect(),
+                });
         let meta = crate::stream::Meta {
             app,
             host: crate::stream::hostname(),
@@ -290,6 +363,8 @@ pub fn end_request(
             sql: Some(&req.sql),
             io: Some(&req.io),
             repeat: req.settings.repeat_threshold,
+            symbols: &symbols,
+            timeline: timeline.as_ref(),
         };
         let max = match req.settings.stream_max {
             0 => target.default_max(),

@@ -163,6 +163,28 @@ pub fn with_limits(
     base
 }
 
+/// Applies `php_profiler.timeline` (`on`/`1`), `timeline_min_us` and `timeline_max_calls`.
+pub fn with_timeline(
+    mut base: Settings,
+    on: Option<&str>,
+    min_us: Option<&str>,
+    max_calls: Option<&str>,
+) -> Settings {
+    base.timeline = matches!(
+        on.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    );
+    if let Some(n) = min_us.and_then(|v| v.trim().parse::<u64>().ok()) {
+        base.timeline_min_ns = n.saturating_mul(1_000);
+    }
+    if let Some(n) = max_calls.and_then(|v| v.trim().parse::<usize>().ok()) {
+        if n > 0 {
+            base.timeline_max_calls = n.min(100_000);
+        }
+    }
+    base
+}
+
 /// Whether a request is kept at `permille` thousandths, given a random number.
 pub fn sampled(permille: u32, random: u64) -> bool {
     permille >= 1000 || (random % 1000) < u64::from(permille)
@@ -224,6 +246,21 @@ pub fn parse_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_is_off_unless_asked_and_values_are_bounded() {
+        let d = Settings::default();
+        assert!(!with_timeline(d.clone(), None, None, None).timeline);
+        assert!(!with_timeline(d.clone(), Some("off"), None, None).timeline);
+        let t = with_timeline(d.clone(), Some(" ON "), Some("50"), Some("999999"));
+        assert!(t.timeline);
+        assert_eq!((t.timeline_min_ns, t.timeline_max_calls), (50_000, 100_000));
+        let bad = with_timeline(d, Some("1"), Some("x"), Some("0"));
+        assert_eq!(
+            (bad.timeline_min_ns, bad.timeline_max_calls),
+            (200_000, 2_000)
+        );
+    }
 
     #[test]
     fn bool_parsing() {

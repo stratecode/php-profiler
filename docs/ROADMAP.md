@@ -87,6 +87,8 @@ works on a clean container without Rust installed.
 
 - [x] Exact folded stacks (call-path trie) streamed over UDP, TCP or file to a collector, with the HTTP request context ([INGEST.md](INGEST.md), ADR 0009)
 - [x] Automatic route template for Laravel; Symfony via a documented listener (automatic detection for Symfony FrameworkBundle, Slim and others still open)
+- [x] Opt-in `timeline` stream message: ordered calls with depth and duration (flame chart in the portal)
+- [x] `symbols` stream message (declaration file and line per function) and real request path under PHP-FPM (was the script name)
 - ZTS: builds and profiles correctly on a single-threaded CLI (checked on `php:8.3-zts`, in the CI matrix); still untested with several request threads at once (FrankenPHP, Apache worker, `parallel`) and not in the release matrix yet
 - Fibers: one shadow stack per fiber (PHP 8.1+, phpt 022); Swoole/ReactPHP/AMPHP event loops are untested
 - FPM pool-level views (per-worker aggregation)

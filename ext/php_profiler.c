@@ -37,6 +37,9 @@ PHP_INI_BEGIN()
     PHP_INI_ENTRY("php_profiler.sample_rate", "1", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.min_wall_ms", "0", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.max_paths", "200000", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.timeline", "off", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.timeline_min_us", "200", PHP_INI_ALL, NULL)
+    PHP_INI_ENTRY("php_profiler.timeline_max_calls", "2000", PHP_INI_ALL, NULL)
     PHP_INI_ENTRY("php_profiler.max_files", "0", PHP_INI_ALL, NULL)
 PHP_INI_END()
 
@@ -116,7 +119,10 @@ static PHP_RINIT_FUNCTION(php_profiler)
                                  INI_STR("php_profiler.sample_rate"),
                                  INI_STR("php_profiler.min_wall_ms"),
                                  INI_STR("php_profiler.max_paths"),
-                                 INI_STR("php_profiler.max_files")) == 0
+                                 INI_STR("php_profiler.max_files"),
+                                 INI_STR("php_profiler.timeline"),
+                                 INI_STR("php_profiler.timeline_min_us"),
+                                 INI_STR("php_profiler.timeline_max_calls")) == 0
         ? SUCCESS : FAILURE;
 }
 

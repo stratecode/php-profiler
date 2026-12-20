@@ -104,6 +104,39 @@ pub struct Meta<'a> {
     pub io: Option<&'a IoCollector>,
     /// `repeat_threshold`: a query called this often from one call site is `repeated`.
     pub repeat: u32,
+    /// Where the functions of the stacks are declared, sent as `symbols` messages.
+    /// Only the ones this process has not sent yet (see `profiler::new_symbols`).
+    pub symbols: &'a [Symbol],
+    /// Ordered calls of the request, sent as `timeline` messages (opt-in).
+    pub timeline: Option<&'a Timeline>,
+}
+
+/// The calls of a request in execution order.
+#[derive(Debug, Default)]
+pub struct Timeline {
+    pub calls: Vec<TlEvent>,
+    /// Some calls were left out (cap on calls per request).
+    pub truncated: bool,
+}
+
+/// One call: start relative to the first call, duration, nesting depth, function
+/// text as in `stacks`, and the line in the caller that made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlEvent {
+    pub start_ns: u64,
+    pub dur_ns: u64,
+    pub depth: u32,
+    pub name: String,
+    pub line: u32,
+}
+
+/// Declaration site of a user function: the `Class::method` text used in stacks,
+/// the file and the line where it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    pub file: String,
+    pub line: u32,
 }
 
 /// Memory at the end of the request (`request.mem`).
@@ -280,6 +313,9 @@ pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> 
         .map_or_else(Vec::new, |c| sql_messages(m, c, max, ts_ms));
     let io_msgs =
         m.io.map_or_else(Vec::new, |c| io_messages(m, c, max, ts_ms));
+    let tl_msgs = m
+        .timeline
+        .map_or_else(Vec::new, |t| timeline_messages(m, t, max, ts_ms));
     let build = |http: bool, error: bool, detail: bool| {
         let mut extra = String::new();
         if let (true, Some(c)) = (detail, m.sql.filter(|c| !c.is_empty())) {
@@ -296,6 +332,14 @@ pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> 
                 ",\"io\":{{{},\"messages\":{}}}",
                 io_json(&t),
                 io_msgs.len()
+            ));
+        }
+        if let (true, Some(t)) = (detail, m.timeline) {
+            extra.push_str(&format!(
+                ",\"timeline\":{{\"calls\":{},\"messages\":{},\"truncated\":{}}}",
+                t.calls.len(),
+                tl_msgs.len(),
+                t.truncated
             ));
         }
         if let (true, Some(h)) = (http, m.http) {
@@ -333,6 +377,8 @@ pub fn messages(m: &Meta, folded: &[(String, u64)], max: usize, ts_ms: u128) -> 
     if req.len() > max {
         req = build(false, false, false);
     }
+    msgs.extend(symbol_messages(m, max, ts_ms));
+    msgs.extend(tl_msgs);
     msgs.extend(sql_msgs);
     msgs.extend(io_msgs);
     msgs.push(req);
@@ -411,6 +457,95 @@ fn fitted(budget: usize, start: usize, make: impl Fn(usize) -> String) -> String
         }
         cap /= 2;
     }
+}
+
+/// `symbols` messages: declaration file and line of the functions in the stacks.
+fn symbol_messages(m: &Meta, max: usize, ts_ms: u128) -> Vec<String> {
+    if m.symbols.is_empty() {
+        return Vec::new();
+    }
+    let head = head_of(m, "symbols", "fns", ts_ms);
+    let budget = max.saturating_sub(head.len() + 8);
+    let items: Vec<String> = m
+        .symbols
+        .iter()
+        .map(|s| {
+            fitted(budget, NAME_CAP, |cap| {
+                format!(
+                    "{{\"n\":\"{}\",\"f\":\"{}\",\"l\":{}}}",
+                    escape(&s.name),
+                    escape(&cut(&s.file, cap.max(16))),
+                    s.line
+                )
+            })
+        })
+        .collect();
+    pack_items(&head, &items, max)
+}
+
+/// `timeline` messages: the calls in execution order. Each message is self-contained: it
+/// carries its own function-name table (`fns`) and each call is
+/// `[start_ns, dur_ns, depth, fn_index, line]`. A request spans as many messages as needed,
+/// in order, and every message says where its first call starts.
+fn timeline_messages(m: &Meta, t: &Timeline, max: usize, ts_ms: u128) -> Vec<String> {
+    if t.calls.is_empty() {
+        return Vec::new();
+    }
+    let head = head_of(m, "timeline", "calls", ts_ms);
+    let mut out = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut items: Vec<String> = Vec::new();
+    let mut size = 0usize;
+    // Fixed part of the tail: `],"fns":[...]}` plus the `unit` field, counted exactly below.
+    let flush = |names: &mut Vec<&str>, items: &mut Vec<String>, out: &mut Vec<String>| {
+        if items.is_empty() {
+            return;
+        }
+        let fns: Vec<String> = names
+            .iter()
+            .map(|n| format!("\"{}\"", escape(&cut(n, NAME_CAP))))
+            .collect();
+        out.push(format!(
+            "{head}{}],\"fns\":[{}],\"unit\":\"ns\"}}",
+            items.join(","),
+            fns.join(",")
+        ));
+        names.clear();
+        items.clear();
+    };
+    let tail_base = "],\"fns\":[],\"unit\":\"ns\"}".len();
+    for c in &t.calls {
+        let name = cut(&c.name, NAME_CAP);
+        let known = names.iter().position(|n| *n == c.name.as_str());
+        let extra_name = if known.is_some() {
+            0
+        } else {
+            escape(&name).len() + 3
+        };
+        let idx = known.unwrap_or(names.len());
+        let item = format!(
+            "[{},{},{},{},{}]",
+            c.start_ns, c.dur_ns, c.depth, idx, c.line
+        );
+        let projected = head.len() + tail_base + size + item.len() + 1 + extra_name;
+        if !items.is_empty() && projected > max {
+            flush(&mut names, &mut items, &mut out);
+            size = 0;
+            // Re-index against the empty table of the new message.
+            let item = format!("[{},{},{},0,{}]", c.start_ns, c.dur_ns, c.depth, c.line);
+            size += item.len() + 1 + escape(&name).len() + 3;
+            names.push(&c.name);
+            items.push(item);
+            continue;
+        }
+        size += item.len() + 1 + extra_name;
+        if known.is_none() {
+            names.push(&c.name);
+        }
+        items.push(item);
+    }
+    flush(&mut names, &mut items, &mut out);
+    out
 }
 
 /// `sql` messages: one entry per distinct query, in order of first appearance.
@@ -614,7 +749,105 @@ mod tests {
             sql: None,
             io: None,
             repeat: 5,
+            symbols: &[],
+            timeline: None,
         }
+    }
+
+    #[test]
+    fn timeline_messages_fit_keep_order_and_resolve_names() {
+        let calls: Vec<TlEvent> = (0..300u64)
+            .map(|i| TlEvent {
+                start_ns: i * 1000,
+                dur_ns: 900,
+                depth: (i % 3) as u32,
+                name: format!("App\\\\Svc{}::run", i % 40),
+                line: 10 + i as u32,
+            })
+            .collect();
+        let tl = Timeline {
+            calls: calls.clone(),
+            truncated: true,
+        };
+        let mut m = meta();
+        m.timeline = Some(&tl);
+        let msgs = messages(&m, &many(1), 1400, 1);
+        assert!(msgs.iter().all(|x| x.len() <= 1400));
+        let parts: Vec<&String> = msgs
+            .iter()
+            .filter(|x| x.contains("\"type\":\"timeline\""))
+            .collect();
+        assert!(parts.len() > 2);
+        // Decode: every call keeps its start and its name through the per-message table.
+        let mut got = Vec::new();
+        for p in &parts {
+            let calls_s =
+                &p[p.find("\"calls\":[").unwrap() + 9..p.find("],\"fns\":[").unwrap() + 1];
+            let fns_s = &p[p.find("\"fns\":[").unwrap() + 7..p.find("],\"unit\"").unwrap() + 1];
+            let fns: Vec<String> = fns_s
+                .trim_matches(|c| c == '[' || c == ']')
+                .split("\",\"")
+                .map(|x| x.trim_matches('"').replace("\\\\\\\\", "\\\\"))
+                .collect();
+            for it in calls_s
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split("],[")
+            {
+                let f: Vec<u64> = it
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .split(',')
+                    .map(|x| x.parse().unwrap())
+                    .collect();
+                got.push((f[0], fns[f[3] as usize].clone()));
+            }
+        }
+        assert_eq!(got.len(), 300);
+        assert_eq!(got[0], (0, "App\\\\Svc0::run".to_owned()));
+        assert!(
+            got.windows(2).all(|w| w[0].0 < w[1].0),
+            "execution order is kept across messages"
+        );
+        let req = msgs.last().unwrap();
+        assert!(
+            req.contains(&format!(
+                "\"timeline\":{{\"calls\":300,\"messages\":{},\"truncated\":true}}",
+                parts.len()
+            )),
+            "{req}"
+        );
+        assert!(messages(&meta(), &many(1), 1400, 1)
+            .iter()
+            .all(|x| !x.contains("timeline")));
+    }
+
+    #[test]
+    fn symbols_fit_the_datagram_and_name_the_declaration() {
+        let syms: Vec<Symbol> = (0..200)
+            .map(|i| Symbol {
+                name: format!("App\\Svc{i}::run"),
+                file: format!("/var/www/src/App/Svc{i}.php"),
+                line: 10 + i,
+            })
+            .collect();
+        let mut m = meta();
+        m.symbols = &syms;
+        let msgs = messages(&m, &many(1), 1400, 1);
+        let sym: Vec<&String> = msgs
+            .iter()
+            .filter(|x| x.contains("\"type\":\"symbols\""))
+            .collect();
+        assert!(sym.len() > 1, "200 symbols need several datagrams");
+        assert!(msgs.iter().all(|x| x.len() <= 1400));
+        assert!(sym[0]
+            .contains("{\"n\":\"App\\\\Svc0::run\",\"f\":\"/var/www/src/App/Svc0.php\",\"l\":10}"));
+        let total: usize = sym.iter().map(|x| x.matches("\"n\":").count()).sum();
+        assert_eq!(total, 200);
+        assert!(msgs.last().unwrap().contains("\"type\":\"request\""));
+        // Nothing new: no message.
+        assert!(messages(&meta(), &many(1), 1400, 1)
+            .iter()
+            .all(|x| !x.contains("symbols")));
     }
 
     fn many(n: u64) -> Vec<(String, u64)> {

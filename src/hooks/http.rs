@@ -34,7 +34,14 @@ pub unsafe fn capture(
     let method = cstr(method).filter(|m| !m.is_empty())?;
     Some(RawHttp {
         method,
-        uri: cstr(uri).unwrap_or_default(),
+        // `SG(request_info).request_uri` is SCRIPT_NAME/PATH_INFO under PHP-FPM
+        // (`/index.php` behind a front controller), not what the client asked
+        // for. The web server's REQUEST_URI is the real target; the SAPI value
+        // is only the fallback (CLI server, or no such variable).
+        uri: server_var("REQUEST_URI")
+            .filter(|u| !u.is_empty())
+            .or_else(|| cstr(uri))
+            .unwrap_or_default(),
         query: cstr(query).unwrap_or_default(),
         // The engine reports 0 until a status is set explicitly: that means 200.
         status: if status > 0 { status as u32 } else { 200 },
