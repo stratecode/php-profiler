@@ -25,6 +25,7 @@ Profiling itself still follows `enable` and `trigger`: only profiled requests ar
 | `php_profiler.min_wall_ms` | `0` | Do not write or stream requests faster than this. The cost of profiling them is still paid; use it to keep only the slow ones |
 | `php_profiler.max_paths` | `200000` | Memory bound for the call-path trie. Past the cap, new paths are folded into their parent, the total time is unchanged, and the `request` message carries `"truncated":true` |
 
+| `php_profiler.timeline`, `timeline_min_us`, `timeline_max_calls` | `off`, `200`, `2000` | Opt-in ordered calls for flame charts (see below) |
 | `php_profiler.max_files` | `0` | Keep the newest N profiles in `output_dir` and delete older complete sets (cachegrind, SQL, I/O, memory and stream files with the same stem; nothing else). Stops a dev machine from filling its disk |
 
 Other guarantees (tested): the stream is sent before the local files, so a full or read-only `output_dir` does not lose it (the failure is logged once per process, not per request); stacks deeper than 128 frames keep their innermost 128 behind a `...` marker with their time summed (a 20,000-deep recursion went from 6.2 s and 261 MB of stream to 65 ms and 19 KB); `exit()` and fatal errors still produce their `request` message.
@@ -57,6 +58,12 @@ One JSON object per message. `"v":1`. Unknown `type` values and unknown fields m
 
 ```json
 {"v":1,"type":"symbols","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"fns":[{"n":"App\\Repo::find","f":"/var/www/src/Repo.php","l":7}]}
+```
+
+`timeline` (opt-in, `php_profiler.timeline=on`): the request's calls **in execution order**, which the aggregated `stacks` cannot give. Each call is `[start_ns, dur_ns, depth, fn, line]`: start relative to the first call of the request, inclusive wall time, nesting depth (0 = `{main}`), index into the message's own `fns` name table (the same text as in `stacks`), and the line in the caller that made the call. Only calls of at least `timeline_min_us` are kept (a parent always lasts at least as long as its children, so the kept calls form a consistent tree) and at most `timeline_max_calls`, longest first. Many calls span several messages, sent in order, each with its own `fns`. When enabled, `request` carries `"timeline":{"calls","messages","truncated"}` so a receiver can detect loss.
+
+```json
+{"v":1,"type":"timeline","app":"index.php","host":"web-1","pid":812,"req":41,"ts_ms":1797551708134,"calls":[[0,9800000,0,0,0],[120000,9500000,1,1,12],[300000,4100000,2,2,40]],"fns":["{main}","App\\Kernel::handle","App\\Repo::find"],"unit":"ns"}
 ```
 
 `request`: one per request, sent last (after its `stacks`, `symbols`, `sql` and `io`). When there are queries or I/O it carries `"sql":{"calls","time_ns","messages"}` and `"io":{calls,errors,time_ns,bytes_read,bytes_written,"messages"}`: totals plus how many `sql`/`io` messages were sent, so a receiver can detect loss like with `datagrams`.

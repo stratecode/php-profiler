@@ -9,6 +9,8 @@ All notable changes to this project are documented here. Format based on
 ### Added
 - Stream: `symbols` message with the file and line where each user function (`Class::method`) is declared, so receivers can show class, method, file and line per frame. Sent once per function per worker process and again every 1000 requests. Additive: older receivers ignore it. See `docs/INGEST.md`.
 
+- Stream: opt-in `timeline` message (`php_profiler.timeline`, `timeline_min_us`, `timeline_max_calls`) with the calls of a request in execution order, depth and duration, for flame charts. Off by default.
+
 ### Fixed
 - `request.http.path` was the script (`/index.php`) under PHP-FPM behind a front controller, because the engine's `request_uri` is `SCRIPT_NAME` there. The path now comes from `$_SERVER['REQUEST_URI']` (query string and absolute-form scheme/host removed), falling back to the engine value. `tests/fpm` now sets `SCRIPT_NAME` to `/index.php` like a real deployment (before the fix all 123 requests were reported as `/index.php`).
 

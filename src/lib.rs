@@ -90,6 +90,9 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
     min_wall_ms: *const c_char,
     max_paths: *const c_char,
     max_files: *const c_char,
+    timeline: *const c_char,
+    timeline_min_us: *const c_char,
+    timeline_max_calls: *const c_char,
 ) -> c_int {
     if INSTALLED.load(Ordering::Relaxed) {
         let trigger = config::parse_trigger(
@@ -129,6 +132,12 @@ pub unsafe extern "C" fn php_profiler_rs_rinit(
                 config::cstr(min_wall_ms).as_deref(),
                 config::cstr(max_paths).as_deref(),
                 config::cstr(max_files).as_deref(),
+            );
+            let settings = config::with_timeline(
+                settings,
+                config::cstr(timeline).as_deref(),
+                config::cstr(timeline_min_us).as_deref(),
+                config::cstr(timeline_max_calls).as_deref(),
             );
             profiler::start_request(settings, hooks::snapshot());
         }

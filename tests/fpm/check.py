@@ -28,6 +28,15 @@ for f in glob.glob(prof + "/stacks.*.ndjson"):
     rid = (r["host"], r["pid"], r["req"], r["ts_ms"])
     bad["dup"] += rid in rids
     rids.add(rid)
+    tl = [m for m in msgs if m["type"] == "timeline"]
+    t = r.get("timeline")
+    if not t or t["messages"] != len(tl) or t["calls"] != sum(len(m["calls"]) for m in tl):
+        bad["timeline_count"] += 1
+    elif tl:
+        first = tl[0]
+        bad["timeline_root"] += first["fns"][first["calls"][0][3]] != "{main}" or first["calls"][0][0] != 0
+        starts = [c[0] for m in tl for c in m["calls"]]
+        bad["timeline_order"] += starts != sorted(starts)
     h = r.get("http")
     if not h:
         bad["no_http"] += 1

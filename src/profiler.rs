@@ -34,6 +34,12 @@ pub struct Settings {
     pub max_paths: usize,
     /// Keep only the newest N profiles in `output_dir` (0 = keep all).
     pub max_files: usize,
+    /// Send the ordered calls of the request (`timeline` message). Needs `stream`.
+    pub timeline: bool,
+    /// Calls shorter than this are left out of the timeline.
+    pub timeline_min_ns: u64,
+    /// Most calls sent per request.
+    pub timeline_max_calls: usize,
 }
 
 impl Default for Settings {
@@ -52,6 +58,9 @@ impl Default for Settings {
             min_wall_ns: 0,
             max_paths: 200_000,
             max_files: 0,
+            timeline: false,
+            timeline_min_ns: 200_000,
+            timeline_max_calls: 2_000,
         }
     }
 }
@@ -174,7 +183,12 @@ pub fn start_request(settings: Settings, start: Snapshot) {
         *r.borrow_mut() = Some(Request {
             // The exact call-path trie costs a lookup per call: only pay it when streaming.
             collector: if settings.stream.is_some() {
-                Collector::with_paths(settings.max_paths)
+                let c = Collector::with_paths(settings.max_paths);
+                if settings.timeline {
+                    c.with_timeline(settings.timeline_min_ns)
+                } else {
+                    c
+                }
             } else {
                 Collector::new()
             },
@@ -314,6 +328,22 @@ pub fn end_request(
             h
         });
         let symbols = new_symbols(&req.collector);
+        let timeline =
+            req.collector
+                .timeline(req.settings.timeline_max_calls)
+                .map(|(calls, truncated)| crate::stream::Timeline {
+                    truncated,
+                    calls: calls
+                        .into_iter()
+                        .map(|c| crate::stream::TlEvent {
+                            start_ns: c.start_ns,
+                            dur_ns: c.dur_ns,
+                            depth: c.depth,
+                            name: req.collector.func(c.func).key.name.clone(),
+                            line: c.call_line,
+                        })
+                        .collect(),
+                });
         let meta = crate::stream::Meta {
             app,
             host: crate::stream::hostname(),
@@ -334,6 +364,7 @@ pub fn end_request(
             io: Some(&req.io),
             repeat: req.settings.repeat_threshold,
             symbols: &symbols,
+            timeline: timeline.as_ref(),
         };
         let max = match req.settings.stream_max {
             0 => target.default_max(),

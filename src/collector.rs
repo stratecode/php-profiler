@@ -98,6 +98,28 @@ struct PathNode {
 
 const NO_NODE: u32 = u32::MAX;
 
+/// One finished call kept for the timeline: when it started (relative to the
+/// first call of the request), how long it took, how deep it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimelineCall {
+    pub start_ns: u64,
+    pub dur_ns: u64,
+    pub depth: u32,
+    pub func: FuncId,
+    pub call_line: u32,
+}
+
+/// Candidate calls kept while the request runs; past this the timeline is marked truncated.
+const TIMELINE_CANDIDATES: usize = 200_000;
+
+#[derive(Default)]
+struct TimelineLog {
+    min_ns: u64,
+    t0: Option<u64>,
+    calls: Vec<TimelineCall>,
+    overflow: bool,
+}
+
 /// Frames kept per streamed stack (innermost first); see [`Collector::folded`].
 pub const MAX_STACK_DEPTH: usize = 128;
 
@@ -130,6 +152,8 @@ pub struct Collector {
     paths_truncated: bool,
     /// Number of `leave` events that did not match any open frame.
     pub unmatched_leaves: u64,
+    /// Ordered call log, only when the timeline is enabled.
+    timeline: Option<TimelineLog>,
 }
 
 impl Collector {
@@ -148,6 +172,39 @@ impl Collector {
     }
 
     /// True if the path cap was hit and some paths were folded into their parent.
+    /// Keeps every finished call of at least `min_ns` so that the request can be
+    /// replayed in order. A parent always lasts at least as long as its children, so
+    /// the kept calls form a consistent tree.
+    pub fn with_timeline(mut self, min_ns: u64) -> Self {
+        self.timeline = Some(TimelineLog {
+            min_ns,
+            ..TimelineLog::default()
+        });
+        self
+    }
+
+    /// The `max` longest calls in execution order (start time, then depth), and
+    /// whether any call was left out because of the cap or the candidate limit.
+    /// A long call is never dropped in favour of a shorter one, so a kept call
+    /// always has its ancestors.
+    pub fn timeline(&self, max: usize) -> Option<(Vec<TimelineCall>, bool)> {
+        let log = self.timeline.as_ref()?;
+        let mut calls = log.calls.clone();
+        let mut cut = log.overflow;
+        if calls.len() > max {
+            calls.sort_by(|a, b| {
+                b.dur_ns
+                    .cmp(&a.dur_ns)
+                    .then(a.depth.cmp(&b.depth))
+                    .then(a.start_ns.cmp(&b.start_ns))
+            });
+            calls.truncate(max);
+            cut = true;
+        }
+        calls.sort_by(|a, b| a.start_ns.cmp(&b.start_ns).then(a.depth.cmp(&b.depth)));
+        Some((calls, cut))
+    }
+
     pub fn paths_truncated(&self) -> bool {
         self.paths_truncated
     }
@@ -204,6 +261,9 @@ impl Collector {
         } else {
             NO_NODE
         };
+        if let Some(t) = self.timeline.as_mut() {
+            t.t0.get_or_insert(now_ns);
+        }
         self.stack.push(Frame {
             node,
             token,
@@ -328,6 +388,23 @@ impl Collector {
             mem: inclusive.mem.saturating_sub(frame.child.mem),
         };
 
+        if let Some(t) = self.timeline.as_mut() {
+            if inclusive.time_ns >= t.min_ns {
+                if t.calls.len() < TIMELINE_CANDIDATES {
+                    t.calls.push(TimelineCall {
+                        start_ns: frame
+                            .start_ns
+                            .saturating_sub(t.t0.unwrap_or(frame.start_ns)),
+                        dur_ns: inclusive.time_ns,
+                        depth: self.stack.len() as u32,
+                        func: frame.func,
+                        call_line: frame.call_line,
+                    });
+                } else {
+                    t.overflow = true;
+                }
+            }
+        }
         let stats = &mut self.stats[frame.func];
         stats.calls += 1;
         stats.exclusive.add(exclusive);
@@ -428,6 +505,42 @@ mod tests {
 
     fn c() -> Collector {
         Collector::new()
+    }
+
+    #[test]
+    fn timeline_keeps_long_calls_in_order_with_their_ancestors() {
+        let mut c = Collector::new().with_timeline(1_000);
+        let a = c.intern("{main}", "m.php", 1);
+        let b = c.intern("Svc::slow", "s.php", 5);
+        let f = c.intern("Svc::fast", "s.php", 9);
+        c.enter(1, a, 0, 0, m(0));
+        c.enter(2, f, 3, 100, m(0));
+        c.leave(2, 600, m(0)); // 500 ns: below the minimum
+        c.enter(3, b, 4, 1_000, m(0));
+        c.enter(4, f, 7, 2_000, m(0));
+        c.leave(4, 5_000, m(0)); // 3000 ns
+        c.leave(3, 9_000, m(0)); // 8000 ns
+        c.finish(10_000, m(0));
+        let (calls, cut) = c.timeline(100).unwrap();
+        assert!(!cut);
+        let got: Vec<_> = calls
+            .iter()
+            .map(|x| (x.start_ns, x.dur_ns, x.depth, x.func))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 10_000, 0, a),
+                (1_000, 8_000, 1, b),
+                (2_000, 3_000, 2, f)
+            ]
+        );
+        assert_eq!(calls[2].call_line, 7);
+        // The cap drops the shortest first and says so.
+        let (top, cut) = c.timeline(2).unwrap();
+        assert!(cut);
+        assert_eq!(top.iter().map(|x| x.func).collect::<Vec<_>>(), vec![a, b]);
+        assert!(Collector::new().timeline(10).is_none());
     }
 
     #[test]

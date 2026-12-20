@@ -65,6 +65,9 @@ Modes combine: `trigger=env,cookie,query`.
 |---|---|---|---|
 | `php_profiler.output_dir` | `/tmp` | Absolute path; empty falls back to `/tmp` | Directory for the local files: `cachegrind.out.*`, `memory.*.json`, plus `sql.*`/`io.*` files when there is data. Must be writable by the PHP user. |
 | `php_profiler.max_files` | `0` | Integer ≥ 0 (`0` = keep all) | Keep only the newest N profiles in `output_dir`, deleting older complete sets (same-stem cachegrind, SQL, I/O, memory and stream files; nothing else). |
+| `php_profiler.timeline` | `off` | `on`/`1`/`true`/`yes` | Also send the calls of each request **in execution order** (`timeline` messages, see `docs/INGEST.md`) so a receiver can draw a flame chart. Needs `stream`. Costs memory and bytes per request, hence off by default. |
+| `php_profiler.timeline_min_us` | `200` | Integer ≥ 0 (microseconds) | Calls shorter than this are not recorded individually (their time stays in their parent). |
+| `php_profiler.timeline_max_calls` | `2000` | Integer 1..100000 | Most calls sent per request. Past it the shortest are dropped and the request says `"truncated":true`. Over UDP each 1400-byte datagram carries roughly 30 calls: prefer `tcp://` or `file` for large values. |
 
 ### What is captured
 
